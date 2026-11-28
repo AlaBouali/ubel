@@ -263,13 +263,13 @@ export async function analyzePackage(pkg, opts = {}) {
   appScanner.run(); libScanner.run();
 
   // ── 5b. static source analysis (SAST + malware, no LLM) ──────────────────────────────────────────────────────────────────────────────────
-  let sastSummary = null;
+  let sastSummary = null, sastChunks = [];
   try {
     const r = await sast.analyze({ rulesDirs: o.rulesDir, maxChunks: o.maxChunks ?? SAST_DEFAULTS.maxChunks, maxChunkSize: o.maxChunkSize ?? SAST_DEFAULTS.maxChunkSize, maxTextKb: o.maxTextKb });
     for (const item of r.items) { const [rule, fields] = sastFinding(item); add(rule, fields); }
     for (const g of r.gaps) gap(notes, g);
     for (const n of r.notes) notes.push(n);
-    sastSummary = r.summary;
+    sastSummary = r.summary; sastChunks = r.chunks || [];
   } catch (e) {
     gap(notes, `Static source analysis (SAST and malware) failed: ${e.message}; the package's source was not analysed by it.`);
   } finally { sast.dispose(); }
@@ -358,7 +358,7 @@ export async function analyzePackage(pkg, opts = {}) {
   // ── 8. the app record ──────────────────────────────────────────────────────────────────────────────────────────────────────────
   const beh = behavior.summary();
   const app = {
-    platform: 'package', ecosystem: pkg.ecosystem, ecosystem_label: ecoLabel, name: pkg.name, version: pkg.version, registry: pkg.registry, size_bytes: pkg.artifacts.reduce((n, a) => n + a.size, 0),
+    id: appName, platform: 'package', ecosystem: pkg.ecosystem, ecosystem_label: ecoLabel, name: pkg.name, version: pkg.version, registry: pkg.registry, size_bytes: pkg.artifacts.reduce((n, a) => n + a.size, 0),
     ...(beh ? { behavior: beh } : {}), ...(remote ? { remote_hosts: remote } : {}),
     package: {
       info: man.info, artifacts: pkg.artifacts.map(a => ({ filename: a.filename, kind: a.kind, url: a.url, size: a.size, sha256: a.sha256, integrity: a.integrity })), integrity: integrityInfo,
@@ -382,7 +382,7 @@ export async function analyzePackage(pkg, opts = {}) {
   return {
     findings, apps: [app, ...nativeApps], dependencies: records, dependencySummary: null, notes,
     target: { file: appName, kind: pkg.ecosystem, size_bytes: app.size_bytes, sha256: sha, registry: pkg.registry },
-    appName, stats: { files: fileCount, analysed: filesAnalysed, hooks: hooks.length, ...(sastSummary ? { sast: sastSummary } : {}) },
+    appName, chunks: sastChunks, stats: { files: fileCount, analysed: filesAnalysed, hooks: hooks.length, ...(sastSummary ? { sast: sastSummary } : {}) },
   };
 }
 

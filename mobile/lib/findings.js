@@ -65,6 +65,7 @@ export class Findings {
       ...(f.evidence_total && f.evidence_total > evidence.length ? { evidence_total: f.evidence_total } : {}),
       confidence: f.confidence || 'high',
       origin: f.origin || 'app',
+      ...(f.chunk_id ? { chunk_id: f.chunk_id } : {}),
       ...(f.app ? { app: f.app } : {}),
       fingerprint,
     };

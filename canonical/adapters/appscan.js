@@ -12,6 +12,7 @@
 //   dependency advisories      sha256("advisory-ecosystem-pkgname@version"), exactly as the SCA report keys them
 //   observations               sha256 of what they are about (app + artifact [+ origin]), never a pid or a count (see below)
 // parent_component_id   api / tool / process → the app · listening socket → the process · a module finding with no app → the scanned artifact
+import path from 'node:path';
 import { arr, isObj, first, mkFinding, observe, mkInventory, depName, makeRel, uniq, applyFindingStatus, dedupeInventory, failOnPredicate, listenerRisk, isLoopback, sha, TYPES, isFindingType } from '../common.js';
 import { catalogType } from '../../mobile/lib/rules.js';
 import '../../package/lib/rules.js';   // the package and MCP catalogs register their rules in the shared table (mobile/lib/rules.js) when imported
@@ -134,8 +135,33 @@ export function translate(p, opts, H) {
   const apps = arr(p.apps);
   const out = { findings: [], inventory: [], scopes: [] };
 
-  const appId = (a) => first(a.id, a.key, a.package, a.bundle_id, a.name);
-  const appFor = (ref) => apps.find((a) => [a.id, a.key, a.name, a.package, a.bundle_id].includes(ref)) || null;
+  const idOf = (a) => [a.id, a.key, a.package, a.bundle_id, a.name].filter((v) => typeof v === 'string' && v !== '');   // `package` is an object for ubel-package
+  const appId = (a) => idOf(a)[0];
+  const appFor = (ref) => apps.find((a) => idOf(a).includes(ref)) || null;
+
+  // Code chunks both static engines scanned (ubel-package: payload.chunks), filed as the SAST / malware report files them (adapters/sast.js):
+  // chunk = inventory `code` (id = relative chunk id, name "<file>: <class>.<function>", status error | dismissed | vulnerable | clean, violate_policy,
+  // details = the engine's result for the chunk), under the package's app; a finding of an engine points at its chunk (details.chunk_id), and a chunk
+  // the engine could not analyse has a coverage.chunk-error observation.
+  const chunkById = new Map(), chunkEntries = [], chunkErrors = [];
+  const chunkApp = apps.find((a) => a.platform === 'package') ?? apps[0];
+  const chunkAppId = chunkApp ? R.rel(String(appId(chunkApp))) : null;
+  if (chunkApp) {
+    const chunkViolates = (x) => x.is_valid !== false && violates(x.severity) === true;
+    for (const c of arr(p.chunks)) {
+      if (!isObj(c) || c.id == null) continue;
+      const cid = R.text(String(c.id)), file = R.rel(String(c.file ?? ''));
+      const part = cid.match(/#part(\d+)$/);
+      const label = `${path.basename(file) || file}: ${c.class ? `${c.class}.` : ''}${c.name ?? ''}${part ? ` (part ${part[1]})` : ''}`;
+      chunkById.set(c.id, { id: cid, label });
+      const fl = [...arr(c.findings), ...arr(c.malware_findings)].filter((x) => x && !x._parse_error);
+      const status = c.error ? 'error' : (fl.length ? (fl.every((x) => x.is_valid === false) ? 'dismissed' : 'vulnerable') : 'clean');
+      const vp = fl.length ? fl.some(chunkViolates) : (c.error ? null : false);
+      chunkEntries.push(mkInventory({ component_id: cid, component_name: label, status, violate_policy: vp, type: 'code', parent_component_id: chunkAppId,
+        details: R.deep({ id: cid, file, type: c.type, class: c.class, name: c.name, language: c.language, startLine: c.startLine, endLine: c.endLine, findings: arr(c.findings), malware_findings: arr(c.malware_findings), error: c.error ?? null }) }));
+      if (c.error) chunkErrors.push({ cid, label, file, error: c.error });
+    }
+  }
 
   // finding_id of one module finding (vulnerabilities[] / secrets[] / misconfigurations[], whatever its type): what it is and where it is.
   //   rule      the check that fired
@@ -161,13 +187,14 @@ export function translate(p, opts, H) {
     const cid = a ? appId(a) : first(f.app, f.artifact);
     const name = a ? first(a.name, a.id) : first(f.app, f.artifact);
     const compId = cid == null ? null : R.rel(String(cid));
+    const ch = chunkById.get(f.chunk_id);   // the finding_id stays that of the app-level finding, so it is the same one as in earlier reports
     out.findings.push(mkFinding({
       finding_id: findingId(f, list, compId),
       rule_id: f.rule,
       title: f.title,
-      component_id: compId,
-      component_name: name == null ? null : R.text(String(cid)),
-      component_type: 'application',
+      component_id: ch ? ch.id : compId,
+      component_name: ch ? ch.label : (name == null ? null : R.text(String(cid))),
+      component_type: ch ? 'code' : 'application',
       severity: f.severity,
       confidence: f.confidence,
       violate_policy: violates(f.severity),
@@ -366,8 +393,23 @@ export function translate(p, opts, H) {
     }));
   }
 
+  for (const e of chunkErrors) {
+    out.findings.push(observe({
+      finding_id: sha(e.cid, 'coverage.chunk-error'), rule_id: 'coverage.chunk-error', title: 'Code chunk could not be analysed',
+      component_id: e.cid, component_name: e.label, component_type: 'code', severity: 'low', type: TYPES.COVERAGE,
+      details: R.deep({ file: e.file, chunk_id: e.cid, error: typeof e.error === 'string' ? e.error : JSON.stringify(e.error), description: 'The analyser returned an error for this chunk, so any weakness in it is not in this report.' }),
+    }));
+  }
+  out.inventory.push(...chunkEntries);
   out.inventory = dedupeInventory(out.inventory);
   applyFindingStatus(out.inventory, out.findings);
+  // the package is as bad as its worst chunk (its findings now sit on the chunks, so it would otherwise read as clean)
+  const appEntry = chunkEntries.length ? out.inventory.find((c) => c.type === 'application' && c.component_id === chunkAppId) : null;
+  if (appEntry) {
+    const s = chunkEntries.some((c) => c.status === 'infected') ? 'infected' : chunkEntries.some((c) => c.status === 'vulnerable') ? 'vulnerable' : null;
+    if (s && (s === 'infected' || appEntry.status === 'clean' || appEntry.status === 'unknown')) appEntry.status = s;
+    if (chunkEntries.some((c) => c.violate_policy === true)) appEntry.violate_policy = true;
+  }
 
   // the target's own fields first: canonical type / name / status win (the target's own `type` / `status`, if any, stay as target_type / target_status)
   const t = p.target || {};

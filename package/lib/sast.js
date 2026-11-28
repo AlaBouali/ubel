@@ -109,7 +109,7 @@ export class SastStage {
   /**
    * Runs both static engines (SAST, then malware) over what was written. A failure of one engine is a gap; the other one's findings are kept.
    * @param {{rulesDirs?:string[], maxChunks:number, maxChunkSize:number, maxTextKb:number}} o
-   * @returns {Promise<{items:object[], summary:object, gaps:string[], notes:string[]}>}  items: {f, meta, engine:'sast'|'mal'}
+   * @returns {Promise<{items:object[], chunks:object[], summary:object, gaps:string[], notes:string[]}>}  items: {f, meta, engine:'sast'|'mal', chunk}; chunks: every chunk scanned
    */
   async analyze(o) {
     const gaps = [], notes = [];
@@ -125,7 +125,7 @@ export class SastStage {
     if (this.stats.not_written) gaps.push(`SAST: ${this.stats.not_written} source file(s) could not be written for the analysis and were not analysed${this.failures.length ? ` (${this.failures.slice(0, 5).join('; ')}${this.stats.not_written > 5 ? '; …' : ''})` : ''}.`);
     if (!this.stats.staged) {
       notes.push('Static analysis (SAST and malware, no LLM): the package has no source file in a language or format the engines read, so nothing was analysed.');
-      return { items: [], summary, gaps, notes };
+      return { items: [], chunks: [], summary, gaps, notes };
     }
 
     // options shared by both engines: the staged directory, the limits, and "everything in a package archive is the package"
@@ -134,6 +134,18 @@ export class SastStage {
       includeFolders: INCLUDE_FOLDERS, includeMinified: true, skipTests: false, verify: true,
     };
     const items = [];
+    // every code chunk either engine scanned (both read the same chunks): the engines' own result for it, one record per chunk. SAST's findings are
+    // `findings`, the malware engine's `malware_findings`; canonical/adapters/appscan.js files them as the SAST / malware reports do (inventory `file` / `code`).
+    const chunks = new Map();
+    const chunkOf = (r, meta, engine) => {
+      const abs = String(r.file || ''), raw = String(r.id ?? ''), part = raw.match(/#part(\d+)$/), base = raw.replace(/#part\d+$/, '');
+      const id = `${meta.label}${abs && base.startsWith(abs) ? base.slice(abs.length) : `:${r.name ?? ''}`}${part ? `#part${part[1]}` : ''}`;
+      if (!chunks.has(id)) chunks.set(id, { id, file: meta.label, type: r.type ?? null, class: r.class ?? null, name: r.name ?? null, language: r.language ?? null, startLine: r.startLine ?? null, endLine: r.endLine ?? null, findings: [], malware_findings: [], error: null });
+      const c = chunks.get(id);
+      c[engine === 'mal' ? 'malware_findings' : 'findings'] = (Array.isArray(r.findings) ? r.findings : []).filter(x => x && !x._parse_error);
+      if (r.error && !c.error) c.error = typeof r.error === 'string' ? r.error : (r.error.message ?? 'error');
+      return c;
+    };
     const metaOf = r => this.staged.get(path.relative(this.root, r.file).split(path.sep).join('/')) || { label: path.relative(this.root, r.file).split(path.sep).join('/'), origin: 'app', context: '' };
 
     // ── SAST: vulnerabilities (plus the user's own rules) ──
@@ -154,13 +166,13 @@ export class SastStage {
       let chunkErrors = 0, n = 0;
       for (const r of results) {
         if (r.error) chunkErrors++;
-        const meta = metaOf(r);
+        const meta = metaOf(r), chunk = chunkOf(r, meta, 'sast');
         for (const f of r.findings || []) {
           if (!f || f._parse_error) continue;
           if (f.is_valid === false) { summary.dismissed_false_positive++; continue; }                       // the engine's own verification ruled it out
           if (SECRET_CLASS.test(String(f.vuln_class || ''))) { summary.left_to_secret_scanner++; continue; }
           if (f.taint && f.taint.exploitable === false) { summary.mitigated_by_data_flow++; continue; }      // a sanitiser is on every path to the sink
-          items.push({ f, meta, engine: 'sast' }); n++;
+          items.push({ f, meta, engine: 'sast', chunk: chunk.id }); n++;
         }
       }
       summary.findings = n;
@@ -196,11 +208,11 @@ export class SastStage {
       let chunkErrors = 0, n = 0;
       for (const r of results) {
         if (r.error) chunkErrors++;
-        const meta = metaOf(r);
+        const meta = metaOf(r), chunk = chunkOf(r, meta, 'mal');
         for (const f of r.findings || []) {
           if (!f || f._parse_error) continue;
           if (f.is_valid === false) { mal.dismissed_false_positive++; continue; }
-          items.push({ f, meta, engine: 'mal' }); n++;
+          items.push({ f, meta, engine: 'mal', chunk: chunk.id }); n++;
         }
       }
       mal.findings = n;
@@ -213,7 +225,7 @@ export class SastStage {
 
     if (this.stats.excluded) notes.push(`Static analysis: ${this.stats.excluded} test / documentation file(s) were not analysed (they do not run on a consumer's machine).`);
     notes.push('Static analysis: source files were written to a private temporary directory for the analysis and deleted afterwards; nothing was installed, built, imported or run.');
-    return { items, summary, gaps, notes };
+    return { items, chunks: [...chunks.values()], summary, gaps, notes };
   }
 
   dispose() {
@@ -225,7 +237,7 @@ export class SastStage {
 }
 
 /** One engine finding → [rule id, fields for Findings.add]. The rule is registered in the shared rule table on first use. */
-export function sastFinding({ f, meta, engine }) {
+export function sastFinding({ f, meta, engine, chunk }) {
   const mal = engine === 'mal';
   const id = `${mal ? MAL_RULE_PREFIX : SAST_RULE_PREFIX}${String(f.rule_id || 'finding').replace(/[^A-Za-z0-9._\-/]+/g, '-')}`;
   const severity = SEVERITIES.has(f.severity) ? f.severity : 'medium';
@@ -243,5 +255,6 @@ export function sastFinding({ f, meta, engine }) {
     ...(f.fix ? { remediation: String(f.fix).slice(0, 600) } : {}),
     confidence: ['high', 'medium', 'low'].includes(f.confidence) ? f.confidence : 'medium',
     origin: meta.origin,
+    ...(chunk ? { chunk_id: chunk } : {}),
   }];
 }

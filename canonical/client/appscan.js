@@ -18,7 +18,32 @@ const reportData = (function (C) {
   const st = C.stats || {};
   const own = function (f) { return !isAdvisory(f); };   // dependency advisories are not module issues
   const byCat = function (cat) { return C.findings.filter(function (f) { return own(f) && f.details && f.details.category === cat; }).map(function (f) { return f.details; }); };
+  // ubel-package's code chunks (inventory `code`, the SAST / malware report's own entry): same projection as client/sast.js. An engine finding takes its CWE and
+  // compliance mapping from the canonical finding that stands for it (chunk + rule + line), as the SAST report's findings carry them.
+  const byChunk = {};
+  C.findings.forEach(function (f) { const d = f.details || {}; if (d.chunk_id) (byChunk[d.chunk_id] = byChunk[d.chunk_id] || []).push(d); });
+  const ruleOf = function (ef, mal) { return (mal ? 'package.mal.' : 'package.sast.') + String(ef.rule_id || 'finding').replace(/[^A-Za-z0-9._\-/]+/g, '-'); };
+  const chunks = C.inventory.filter(function (c) { return c.type === 'code'; }).map(function (c) {
+    const chunk = c.details, own = byChunk[chunk.id] || [];
+    const proj = function (mal) {
+      return ((mal ? chunk.malware_findings : chunk.findings) || []).filter(function (f) { return f && !f._parse_error; }).map(function (f) {
+        const d = own.find(function (x) { return x.rule === ruleOf(f, mal) && (x.line || null) === (f.line || null); }) || {};
+        const cwe = f.cwe || (d.cwe ? [String(d.cwe).replace(/^CWE-/, '')] : []);
+        return {
+          vuln_class: f.vuln_class || null, title: f.title || f.vuln_name || null, description: f.description || null, code_snippet: f.code_snippet || null,
+          confidence: f.confidence || null, severity: f.severity || null, line: f.line || null, is_valid: f.is_valid ?? null, fix: f.fix || null,
+          reason: f.reason || null, verification_error: f.verification_error || null, taint: f.taint || null, taint_skipped: f.taint_skipped || null, cwe: cwe,
+          compliance: f.compliance || d.compliance || null, _parse_error: false, _rule: ruleOf(f, mal),
+        };
+      });
+    };
+    return {
+      id: chunk.id, file: chunk.file, type: chunk.type, class: chunk.class || null, name: chunk.name, language: chunk.language,
+      startLine: chunk.startLine, endLine: chunk.endLine, decorators: [], findings: proj(false).concat(proj(true)),
+    };
+  });
   return {
+    chunks: chunks,
     vulnerabilities: byCat('vulnerability'), secrets: byCat('secret'), misconfigurations: byCat('misconfiguration'),
     apps: C.inventory.filter(function (c) { return c.type === 'application'; }).map(function (c) { return c.details; }),
     dependencies: C.inventory.filter(function (c) { return c.type === 'dependency'; }).map(function (c) { return c.details; }),
@@ -46,8 +71,19 @@ function modalMetaRow(label, value) { return '<div class="flex justify-between b
 
 const CATEGORY_LABEL = { vulnerability: 'Vulnerability', secret: 'Secret', misconfiguration: 'Misconfiguration' };
 
+// A finding of a code chunk (package.sast.* / package.mal.*, details.chunk_id) opens the SAST / malware finding modal.
+function openChunkFinding(d) {
+  if (!d || !d.chunk_id) return false;
+  const chunk = reportData.chunks.find(function (c) { return c.id === d.chunk_id; });
+  const finding = chunk && chunk.findings.find(function (x) { return x._rule === d.rule && (x.line || null) === (d.line || null); });
+  if (!finding) return false;
+  _renderFindingModal({ chunk: chunk, finding: finding });
+  return true;
+}
+
 function openFindingModal(index) {
   const f = allFindings[index]; if (!f) return;
+  if (openChunkFinding(f)) return;
   const c = {critical:'#ef4444',high:'#f87171',medium:'#fb923c',low:'#60a5fa',info:'#a3a3a3'}[f.severity] || '#a3a3a3';
   const evidence = Array.isArray(f.evidence) && f.evidence.length ? '<div class="glass p-5 rounded-xl space-y-3"><h3 class="text-sm font-semibold uppercase tracking-widest text-neutral-400">Evidence</h3><ul class="list-disc pl-5 text-sm text-neutral-300 space-y-2">' + f.evidence.map(e => '<li><code class="mono text-xs break-all">' + escH(e) + '</code></li>').join('') + '</ul></div>' : '';
   const compliance = f.compliance && f.compliance.frameworks ? f.compliance.frameworks.map(fw => '<div class="text-xs text-neutral-300"><span class="font-semibold">' + escH(fw.name) + '</span>: ' + (fw.controls || []).map(x => escH(x.id)).join(', ') + '</div>').join('') : '';
@@ -273,6 +309,272 @@ function openDependencyModal(index) {
   openModal('<div class="space-y-5"><div><p class="text-xs text-neutral-500 uppercase tracking-widest mb-1">' + (IS_BINARY ? 'Component' : 'Mobile dependency') + '</p><h2 class="text-xl font-bold pr-8 break-all">' + escH(dep.name || 'Unknown dependency') + '</h2><p class="text-xs text-neutral-500 mt-2">' + escH(dep.ecosystem || 'Unknown ecosystem') + ' · ' + escH(dep.version || 'version unavailable') + '</p></div><div class="glass p-5 rounded-xl space-y-3">' + modalMetaRow(IS_BINARY ? 'Lookup status' : 'OSV status', statusLabels[dep.lookup_status] || dep.lookup_status || 'Not queried') + (dep.cpe ? modalMetaRow('CPE', dep.cpe) : '') + (IS_BINARY && !dep.purl ? '' : modalMetaRow('Package URL', dep.purl || 'Not available')) + (IS_BINARY && !dep.coordinate ? '' : modalMetaRow('Coordinate / identity', dep.coordinate || 'Not available')) + (IS_BINARY && !dep.confidence ? '' : modalMetaRow('Detection confidence', dep.confidence || 'unknown')) + (IS_BINARY && !(dep.source_types || []).length ? '' : modalMetaRow('Evidence type', sourceTypes)) + modalMetaRow('Known advisories', dep.vulnerability_count || 0) + '</div>' + reason + error + '<div class="glass p-5 rounded-xl space-y-2"><h3 class="text-sm font-semibold uppercase tracking-widest text-neutral-400">Evidence source(s)</h3><ul class="list-disc pl-5 text-sm text-neutral-300 space-y-1">' + sources + '</ul></div><div class="space-y-3"><h3 class="text-sm font-semibold uppercase tracking-widest text-neutral-400">' + (IS_BINARY ? 'Advisories (' : 'OSV advisories (') + (dep.vulnerabilities || []).length + ')</h3>' + (advisories || '<p class="text-sm text-neutral-500 italic">' + (IS_BINARY ? 'No advisory is attached to this component.' : 'No OSV advisory details are attached to this dependency.') + '</p>') + '</div></div>');
 }
 
+// ── extracted verbatim from sast/html_report_generator.js (ubel-sast, ubel-mal): the chunk (code) inventory modal and the finding modal of a chunk ──
+// ubel-package runs both static engines, so its chunks and their findings open exactly the modals of the SAST / malware report.
+let _currentModalChunkId = null;
+
+let _currentComplianceMatches = null;
+
+function sevClass(s) {
+  const m = {critical:'severity-critical',high:'severity-high',medium:'severity-medium',low:'severity-low'};
+  return m[(s||'').toLowerCase()] || 'severity-unknown';
+}
+
+function confClass(c) {
+  return {high:'conf-high',medium:'conf-medium',low:'conf-low'}[(c||'').toLowerCase()] || 'conf-low';
+}
+
+function taintBadge(taint, finding) {
+  // Classes that need no attacker input (hardcoded secrets, weak crypto, ...) are
+  // deliberately not taint-traced: say so instead of showing an unexplained dash.
+  if (!taint && finding && finding.taint_skipped) return '<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold text-neutral-400 border-neutral-700" title="This weakness does not depend on attacker input, so no exploitability trace was run">NOT REQUIRED</span>';
+  if (!taint) return '<span class="text-neutral-600 text-[10px]">—</span>';
+  if (taint.exploitable === true)  return '<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold text-red-400 border-red-400">EXPLOITABLE</span>';
+  if (taint.reachable   === false) return '<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold text-green-400 border-green-400">UNREACHABLE</span>';
+  if (taint.sanitized   === true)  return '<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold text-blue-400 border-blue-400">SANITIZED</span>';
+  if (taint.exploitable === false) return '<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold text-yellow-400 border-yellow-400">NOT EXPLOITABLE</span>';
+  if (taint.inconclusive_reason === 'orphan_no_callers') return '<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold text-purple-400 border-purple-400">ORPHAN</span>';
+  if (taint.error)                 return '<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold text-neutral-500 border-neutral-700">TAINT ERROR</span>';
+  return '<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold text-neutral-500 border-neutral-600">TRACED</span>';
+}
+
+function validBadge(isValid) {
+  if (isValid === true)  return '<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold text-green-400 border-green-400">VALID</span>';
+  if (isValid === false) return '<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold text-neutral-500 border-neutral-600 line-through">FALSE POS.</span>';
+  return '<span class="px-1.5 py-0.5 rounded border text-[10px] text-neutral-600 border-neutral-700">UNVERIFIED</span>';
+}
+
+function renderCweAndCompliance(f) {
+  var cwes = f.cwe || [];
+  var compliance = f.compliance;
+  var hasCompliance = compliance && compliance.frameworks && compliance.frameworks.length;
+  if (!cwes.length && !hasCompliance) return '';
+
+  var cweHtml = '';
+  if (cwes.length) {
+    var cweBadges = cwes.map(function(c) {
+      return '<a href="https://cwe.mitre.org/data/definitions/' + c + '.html" target="_blank" class="text-[10px] bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 px-3 py-1.5 rounded transition-colors text-orange-400 hover:text-orange-300 mono">CWE-' + c + '</a>';
+    }).join('');
+    cweHtml = '<div><h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-2">Weaknesses (CWE)</h4><div class="flex flex-wrap gap-2">' + cweBadges + '</div></div>';
+  }
+
+  var complianceHtml = '';
+  if (hasCompliance) {
+    var frameworksHtml = compliance.frameworks.map(function(fw) {
+      var controlsHtml = fw.controls.map(function(c) {
+        return '<span class="text-[10px] bg-neutral-800 border border-neutral-700 px-2 py-1 rounded text-neutral-300" title="' + escH(c.title) + '">' + escH(c.id) + '</span>';
+      }).join('');
+      return '<div class="flex flex-col gap-1"><span class="text-xs font-semibold text-red-400">' + escH(fw.name) + '</span><div class="flex flex-wrap gap-1.5">' + controlsHtml + '</div></div>';
+    }).join('');
+    complianceHtml = '<div><h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-2">Compliance Frameworks</h4><div class="bg-neutral-900/50 p-4 rounded-lg border border-neutral-800 space-y-2">' + frameworksHtml + '</div></div>';
+  }
+
+  return cweHtml + complianceHtml;
+}
+
+function _renderFindingModal({chunk, finding: f}) {
+  const relFile = (chunk.file||'').replace(/\\/g,'/');
+  const qual    = chunk.class ? chunk.class + '.' + chunk.name : chunk.name;
+
+  const taint = f.taint || {};
+  const taintHtml = f.taint ? `
+    <div class="space-y-3">
+      <div class="flex flex-wrap gap-4 items-center">
+        ${taintBadge(f.taint, f)}
+        ${taint.reachable   != null ? '<span class="text-xs text-neutral-400">Reachable: <span class="font-semibold '+(taint.reachable?'text-red-400':'text-green-400')+'">'+(taint.reachable?'YES':'NO')+'</span></span>' : ''}
+        ${taint.sanitized   === true ? '<span class="text-xs text-neutral-400">Sanitized: <span class="font-semibold text-blue-400">YES</span></span>' : ''}
+        ${taint.exploitable != null ? '<span class="text-xs text-neutral-400">Exploitable: <span class="font-semibold '+(taint.exploitable?'text-red-500':'text-green-400')+'">'+(taint.exploitable?'YES':'NO')+'</span></span>' : ''}
+      </div>
+      ${taint.flow_path ? '<div class="bg-neutral-900 border border-neutral-800 rounded-lg p-3"><p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Flow Path</p><p class="mono text-xs text-neutral-300 leading-relaxed">'+escH(taint.flow_path)+'</p></div>' : ''}
+      ${taint.rationale  ? '<p class="text-xs text-neutral-400 italic bg-neutral-900/50 px-3 py-2 rounded border border-neutral-800">'+escH(taint.rationale)+'</p>' : ''}
+      ${taint.error      ? '<p class="text-xs text-red-400 bg-red-500/5 px-3 py-2 rounded border border-red-500/20">Taint error: '+escH(JSON.stringify(taint.error)  )+'</p>' : ''}
+    </div>
+  ` : '<p class="text-xs text-neutral-500 italic">Taint trace was not run or produced no output.</p>';
+
+  const verifyHtml = f.is_valid != null ? `
+    <div class="flex items-start gap-3">
+      ${validBadge(f.is_valid)}
+      ${f.reason ? '<p class="text-xs text-neutral-400 italic">'+escH(f.reason)+'</p>' : ''}
+    </div>
+  ` : '<p class="text-xs text-neutral-500 italic">Finding was not verified (verify pass skipped or did not run).</p>';
+
+  const snippetHtml = f.code_snippet ? `
+    <pre class="bg-neutral-950 border border-neutral-800 rounded-lg p-4 text-[11px] mono text-neutral-200 overflow-x-auto whitespace-pre-wrap break-words">${escH(f.code_snippet)}</pre>
+  ` : '<p class="text-xs text-neutral-500 italic">No code snippet captured.</p>';
+
+  openModal(`
+    <div class="space-y-6">
+
+      <div class="flex items-start justify-between gap-4 flex-wrap">
+        <div>
+          <div class="flex items-center gap-3 mb-1 flex-wrap">
+            <span class="px-2 py-0.5 rounded border text-[10px] uppercase font-bold ${sevClass(f.severity)}">${escH(f.severity||'?')}</span>
+            <h2 class="text-xl font-bold">${escH(f.vuln_class||'Unknown')}</h2>
+          </div>
+          <p class="text-neutral-300 text-sm">${escH(f.title||'')}</p>
+        </div>
+        <div class="text-right shrink-0">
+          <p class="text-[10px] uppercase text-neutral-500 font-bold tracking-widest mb-1">Confidence</p>
+          <span class="px-2 py-0.5 rounded border text-sm font-bold ${confClass(f.confidence)}">${escH(f.confidence||'?')}</span>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 py-4 border-y border-neutral-800">
+        <div>
+          <p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">File</p>
+          <p class="mono text-xs text-neutral-300 break-all">${escH(relFile)}</p>
+        </div>
+        <div>
+          <p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Function / Method</p>
+          <p class="mono text-xs text-neutral-300">${escH(qual)}</p>
+        </div>
+        <div>
+          <p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Line</p>
+          <p class="mono text-xs text-neutral-300">${f.line || chunk.startLine || '—'}</p>
+        </div>
+      </div>
+
+      <div>
+        <h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-2">Description</h4>
+        <p class="text-sm text-neutral-300 leading-relaxed bg-neutral-900/50 p-4 rounded-lg border border-neutral-800">${escH(f.description||'No description provided.')}</p>
+      </div>
+
+      <div>
+        <h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-2">Vulnerable Code Snippet</h4>
+        ${snippetHtml}
+      </div>
+
+      ${f.fix ? `
+      <div>
+        <h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-2">Recommended Fix</h4>
+        <p class="text-sm text-green-300 leading-relaxed bg-neutral-900/50 p-4 rounded-lg border border-green-900">${escH(f.fix)}</p>
+      </div>` : ''}
+
+      <div>
+        <h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-2">Verification Pass</h4>
+        ${verifyHtml}
+      </div>
+
+      <div>
+        <h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-2">Taint Trace</h4>
+        ${taintHtml}
+      </div>
+
+      ${renderCweAndCompliance(f)}
+
+      <div class="border-t border-neutral-800 pt-4">
+        <h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-3">Chunk Context</h4>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div class="bg-neutral-900 rounded-lg p-3 border border-neutral-800"><p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Type</p><p class="mono text-xs">${escH(chunk.type||'—')}</p></div>
+          <div class="bg-neutral-900 rounded-lg p-3 border border-neutral-800"><p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Language</p><p class="mono text-xs">${escH(chunk.language||'—')}</p></div>
+          <div class="bg-neutral-900 rounded-lg p-3 border border-neutral-800"><p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Start Line</p><p class="mono text-xs">${chunk.startLine||'—'}</p></div>
+          <div class="bg-neutral-900 rounded-lg p-3 border border-neutral-800"><p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">End Line</p><p class="mono text-xs">${chunk.endLine||'—'}</p></div>
+        </div>
+      </div>
+
+      ${f.verification_error ? '<div class="bg-red-500/5 border border-red-500/20 rounded-lg p-3"><p class="text-[10px] uppercase text-red-400 font-bold mb-1">Verification Error</p><p class="mono text-xs text-red-300">'+escH(JSON.stringify(f.verification_error))+'</p></div>' : ''}
+
+    </div>
+  `);
+}
+
+function openInvModal(chunkId) {
+  const chunk = reportData.chunks.find(c => c.id === chunkId);
+  if (!chunk) return;
+  _currentModalChunkId = chunkId;
+  _currentComplianceMatches = null;
+
+  const findings = (chunk.findings||[]).filter(f=>!f._parse_error);
+  const errors   = (chunk.findings||[]).filter(f=> f._parse_error);
+  const relFile  = (chunk.file||'').replace(/\\/g,'/');
+
+  const findingRows = findings.length ? findings.map((f, fi) => `
+    <div class="flex items-center justify-between py-2.5 border-b border-neutral-800 last:border-0 cursor-pointer hover:bg-neutral-800/40 px-2 rounded transition-colors"
+         data-finding-index="${fi}">
+      <div class="flex items-center gap-3">
+        <span class="px-2 py-0.5 rounded border text-[10px] uppercase font-bold ${sevClass(f.severity)}">${escH(f.severity||'?')}</span>
+        <span class="text-sm font-medium">${escH(f.vuln_class||'unknown')}</span>
+        <span class="text-xs text-neutral-500">${escH(f.title||'')}</span>
+      </div>
+      <div class="flex items-center gap-2">
+        ${validBadge(f.is_valid)}
+        ${taintBadge(f.taint, f)}
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-neutral-500"><polyline points="9 18 15 12 9 6"></polyline></svg>
+      </div>
+    </div>
+  `).join('') : '<p class="text-sm text-neutral-500 italic py-2">No findings in this chunk.</p>';
+
+  const decorators = (chunk.decorators || []);
+  const decHtml = decorators.length
+    ? decorators.map(d=>`<span class="mono text-[10px] bg-neutral-800 px-2 py-1 rounded border border-neutral-700 text-blue-300">${escH(d)}</span>`).join('')
+    : '<span class="text-neutral-500 text-xs italic">None</span>';
+
+  openModal(`
+    <div class="space-y-6">
+      <div class="flex items-start justify-between gap-4 flex-wrap">
+        <div>
+          <div class="flex items-center gap-3 mb-1 flex-wrap">
+            <span class="text-[10px] uppercase font-bold ${findings.length ? 'text-orange-400 border-orange-400' : 'text-green-400 border-green-400'} border px-2 py-0.5 rounded">${findings.length ? findings.length+' finding'+(findings.length>1?'s':'') : 'clean'}</span>
+            <h2 class="text-xl font-bold">${escH(chunk.class ? chunk.class+'.'+chunk.name : chunk.name)}</h2>
+          </div>
+          <p class="mono text-[11px] text-neutral-500 break-all">${escH(chunk.id)}</p>
+        </div>
+        <div class="text-right shrink-0">
+          <p class="text-[10px] uppercase text-neutral-500 font-bold tracking-widest mb-1">Language</p>
+          <p class="mono text-sm">${escH(chunk.language||'—')}</p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div class="bg-neutral-900 rounded-lg p-3 border border-neutral-800"><p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Type</p><p class="mono text-xs">${escH(chunk.type||'—')}</p></div>
+        <div class="bg-neutral-900 rounded-lg p-3 border border-neutral-800"><p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Class</p><p class="mono text-xs">${escH(chunk.class||'—')}</p></div>
+        <div class="bg-neutral-900 rounded-lg p-3 border border-neutral-800"><p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Start Line</p><p class="mono text-xs">${chunk.startLine||'—'}</p></div>
+        <div class="bg-neutral-900 rounded-lg p-3 border border-neutral-800"><p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">End Line</p><p class="mono text-xs">${chunk.endLine||'—'}</p></div>
+      </div>
+
+      <div>
+        <h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-2">File</h4>
+        <p class="mono text-[11px] text-neutral-400 bg-neutral-900 px-3 py-2 rounded border border-neutral-800 break-all">${escH(relFile)}</p>
+      </div>
+
+      <div>
+        <h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-2">Decorators / Annotations</h4>
+        <div class="flex flex-wrap gap-2">${decHtml}</div>
+      </div>
+
+      <div>
+        <h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-3">Findings (${findings.length})</h4>
+        <div class="space-y-0">${findingRows}</div>
+      </div>
+
+      ${errors.length ? `<div class="bg-red-500/5 border border-red-500/20 rounded-lg p-3"><p class="text-[10px] uppercase text-red-400 font-bold mb-1">Parse Errors (${errors.length})</p><p class="text-xs text-neutral-500">This chunk produced ${errors.length} parse error(s) during the scan pass. The raw LLM output could not be decoded as valid JSON findings.</p></div>` : ''}
+    </div>
+  `);
+}
+
+function bindModalRefs() {
+  const modalBody = document.getElementById('modal-body');
+  if (!modalBody || modalBody.dataset.refsBound) return;
+  modalBody.dataset.refsBound = '1';
+  modalBody.addEventListener('click', function (event) {
+    const row = event.target.closest && event.target.closest('[data-finding-index]');
+    if (!row || !modalBody.contains(row)) return;
+    event.stopPropagation();
+    const fi = parseInt(row.dataset.findingIndex, 10);
+    let item = null;
+    if (_currentComplianceMatches) {
+      item = _currentComplianceMatches[fi];
+    } else {
+      const chunk = reportData.chunks.find(function (c) { return c.id === _currentModalChunkId; });
+      const finding = chunk && (chunk.findings || []).filter(function (f) { return !f._parse_error; })[fi];
+      if (chunk && finding) item = { chunk: chunk, finding: finding };
+    }
+    if (!item || !item.finding) return;
+    _renderFindingModal(item);
+    if (typeof cnModalScrollTop === 'function') cnModalScrollTop();
+  });
+}
+
 // ── glue: canonical entry → module modal ──
 const FAMILY = {
   openFinding: function (i) {
@@ -289,9 +591,11 @@ const FAMILY = {
     const c = CANON.inventory[i];
     if (c.type === 'application') { appDetails(reportData.apps.indexOf(c.details)); return true; }
     if (c.type === 'dependency') { openDependencyModal(reportData.dependencies.indexOf(c.details)); return true; }
+    if (c.type === 'code') { openInvModal(c.details.id); return true; }   // a chunk: the SAST / malware inventory modal
     return false;
   },
   executive: null,   // server-rendered by the module (see canonical/html.js)
   compliance: function () { renderCompliance(); },
   diffs: function () { renderDiffs(); },
+  bind: bindModalRefs,
 };

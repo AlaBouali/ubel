@@ -191,6 +191,7 @@ async function writeReports(meta, scan, notes, args) {
   if (scan.stats?.sast) {
     const sa = scan.stats.sast;
     payload.sast = sa;
+    if (scan.chunks?.length) payload.chunks = scan.chunks;   // the code chunks both engines scanned (canonical inventory: files and chunks)
     payload.limits = [...(payload.limits || []), `Static source analysis (SAST for vulnerabilities, ${sa.malware?.rules_loaded ?? '?'} malware rules for malicious code) is a deterministic rule engine, not a model: the SAST pass follows data flow inside the package's own code and checks the rules it has (${sa.rules_loaded ?? '?'} built in${sa.custom_rules_loaded ? ` plus ${sa.custom_rules_loaded} of yours` : ''}), the malware pass matches patterns of malicious code. Weaknesses that need semantic review (${(sa.not_statically_decidable || []).slice(0, 4).join('; ') || 'business logic, authorization design'}) are not decided by it, and code in other languages or formats is not read. Findings are leads to verify, not proof of exploitability.`];
   }
   const json = JSON.stringify(payload, null, 2);
