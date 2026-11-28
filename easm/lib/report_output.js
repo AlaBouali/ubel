@@ -218,7 +218,8 @@ export async function writeEasmReports(reportPayload, opts, { reportType, cliLab
     console.warn(`${cliLabel} HTML report failed: ${e.message}`);
   }
 
-  bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: String(cliLabel).replace(/[\[\]\s]/g, ""), cwd: workingDir, latestDir, atomicWrite: atomicWriteFile }));
+  // fail_on: the run's --fail-on (parsed), which the payload does not record: the canonical report evaluates the misconfigurations and secrets against it
+  bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: String(cliLabel).replace(/[\[\]\s]/g, ""), cwd: workingDir, latestDir, fail_on: opts?.failOn, atomicWrite: atomicWriteFile }));
   atomicWriteFile(zipPath, buildZip(bundleEntries));
   updateLatestReportZip(zipPath, tag);
 

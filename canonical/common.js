@@ -1,6 +1,6 @@
 'use strict';
 // canonical/common.js — helpers shared by every adapter and by the canonical HTML.
-// The canonical report (schema 0.1.0) is produced by translating each module's EXISTING payload;
+// The canonical report (schema: SCHEMA_VERSION below) is produced by translating each module's EXISTING payload;
 // nothing here re-implements a scanner or changes the original JSON.
 
 import crypto from 'node:crypto';
@@ -10,9 +10,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getOSMetadata } from '../sca/os_metadata.js';
 import { TYPES, TYPE_QUESTIONS, isFindingType } from './types.js';
-import { STATUS, buildCounts } from './counts.js';
+import { STATUS, buildCounts, inventoryState } from './counts.js';
 import { getLinux } from '../sca/os_metadata.js';
 
+// 0.1.0: the first published contract (./SCHEMA.md, ../schemas/0.1.0.json). normalizeReport() guarantees it for every family: finding_id /
+// observation on every finding; state, finding_count, parent_component_id on every inventory entry; scopes as { scope_id, type, name, status,
+// details }; policy always { gate, decision, flags, … }.
 export const SCHEMA_VERSION = '0.1.0';
 
 const ROOT_PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
@@ -133,7 +136,9 @@ export function listenerRisk(address, port) {
 }
 
 // ── finding / inventory builders ────────────────────────────────────────────
-// finding_id is NOT part of the canonical finding by default; only SAST supplies one (see adapters/sast.js).
+// Every adapter gives each finding a finding_id derived from what the finding is and what it is about (never a line number, a pid, a count or
+// a position), so the same finding has the same id in the next scan. normalizeReport() (below) makes it unique within the report and fills
+// one in for a finding that has none.
 // An *observation* (observe() below) is a finding for something that is normal or merely informative: a passed check, a capability,
 // a running process, an open port. It never makes its component 'vulnerable' and never violates the policy.
 export function mkFinding(o) {
@@ -196,6 +201,8 @@ export function checkObservations(checks, { passType, component_id, component_na
   return out;
 }
 
+// parent_component_id: the inventory entry this one belongs to (an API → its app, a socket → its process or host, a cloud resource → its
+// region / account / provider, a code chunk → its file …), null when it belongs to none. normalizeReport() drops a parent that is not in the inventory.
 export function mkInventory(o) {
   return {
     component_id: o.component_id ?? null,
@@ -203,6 +210,7 @@ export function mkInventory(o) {
     status: o.status ?? 'unknown',
     violate_policy: o.violate_policy === undefined ? null : (o.violate_policy === null ? null : !!o.violate_policy),
     type: o.type,
+    parent_component_id: o.parent_component_id ?? null,
     details: o.details ?? {},
   };
 }
@@ -322,4 +330,188 @@ export function dedupeInventory(list) {
   const seen = new Map();
   for (const c of list) { const k = `${c.type}\u0000${c.component_id}`; if (!seen.has(k)) seen.set(k, c); }
   return [...seen.values()];
+}
+
+// ── normalization (every report, every family) ──────────────────────────────
+// What a consumer of the canonical JSON (an API, the dashboard) can rely on without reading any `details`. toCanonical() runs this on what
+// each adapter returns, so the contract holds for every family whatever the adapter forgot. The contract is written down in ./SCHEMA.md.
+//
+//   finding    finding_id (unique in the report, stable across scans), rule_id, title, affected_component_id / _name / _type (never null; the
+//              id + type is always an inventory entry), severity, confidence (high | medium | low | null), violate_policy (true | false | null;
+//              always false for an observation), status, type, observation (bool), details
+//   inventory  component_id (unique in the report), component_name, type, status (the module's own word, unchanged), state (see
+//              INVENTORY_NORMAL_STATES in ./counts.js), violate_policy, finding_count, parent_component_id (an inventory id or null), details
+//   scope      scope_id, type, name, status (string | null), details
+//   policy     gate ({ fail_on (text), severity_threshold, … } | null), decision ({ allowed, reason, source }), flags ({}), then whatever else the family records
+
+const CONFIDENCE_WORDS = {
+  certain: 'high', confirmed: 'high', 'very high': 'high', very_high: 'high', high: 'high',
+  firm: 'medium', medium: 'medium', moderate: 'medium',
+  tentative: 'low', low: 'low', weak: 'low', 'very low': 'low', very_low: 'low',
+};
+/** Any confidence a module writes (a word, a 0–1 or 0–100 score, { level }) → high | medium | low, or null when it says nothing usable. */
+export function normConfidence(v) {
+  if (v == null || v === '') return null;
+  if (isObj(v)) return normConfidence(first(v.level, v.value, v.score));
+  const s = String(v).trim().toLowerCase();
+  if (/^\d+(\.\d+)?%?$/.test(s)) {
+    let n = parseFloat(s);
+    if (s.endsWith('%') || n > 1) n /= 100;
+    return n >= 0.75 ? 'high' : n >= 0.4 ? 'medium' : 'low';
+  }
+  return CONFIDENCE_WORDS[s] ?? null;
+}
+
+const fmtFailOn = (g) => (isObj(g) ? (g.mode === 'none' ? 'none' : `${g.count != null && g.mode === 'threshold' ? `${g.count}:` : ''}${g.severity ?? ''}`) : String(g));
+
+/**
+ * @param {object} t      what an adapter's translate() returned ({ findings, inventory, scopes, policy, root? … })
+ * @param {object} opts   { fail_on (the run's --fail-on, when the payload does not record it), scan_info }
+ * `t.root` ({ component_id, component_name, type, status, details }) is the component a finding about the scan as a whole points at; without one it
+ * is the scanned asset (scan_target).
+ */
+export function normalizeReport(t, opts = {}) {
+  const inventory = arr(t.inventory);
+  const findings = arr(t.findings);
+
+  // ── inventory ids: one entry per id. An id used by two types (a container and a process of the same name …) keeps the first; the others
+  // become "<type>:<id>" and the findings that point at them (same id AND type) follow.
+  const byKey = new Map();      // `${type}\0${original id}` → entry
+  const firstOfId = new Map();  // original id → first entry
+  const ids = new Set();
+  const addEntry = (c) => {
+    const orig = c.component_id == null || c.component_id === '' ? `${c.type ?? 'component'}:${c.component_name ?? 'unknown'}` : String(c.component_id);
+    const key = `${c.type}\u0000${orig}`;
+    if (byKey.has(key)) return byKey.get(key);
+    let id = orig;
+    if (ids.has(id)) { id = `${c.type}:${orig}`; let n = 2; while (ids.has(id)) id = `${c.type}:${orig}#${n++}`; }
+    c.component_id = id;
+    ids.add(id);
+    byKey.set(key, c);
+    if (!firstOfId.has(orig)) firstOfId.set(orig, c);
+    return c;
+  };
+  const kept = [];
+  for (const c of inventory) { if (!isObj(c)) continue; const before = byKey.size; const e = addEntry(c); if (byKey.size > before) kept.push(e); }
+
+  // ── the component every finding is about: always an inventory entry
+  const si = opts.scan_info || {};
+  const r = isObj(t.root) ? t.root : {};
+  const rootId = String(first(r.component_id, si.asset_name, si.asset_id, 'scan'));
+  const rootType = r.type ?? 'scan_target';
+  const rootEntry = () => byKey.get(`${rootType}\u0000${rootId}`) ?? firstOfId.get(rootId) ?? (() => {
+    const e = addEntry(mkInventory({ component_id: rootId, component_name: first(r.component_name, rootId), type: rootType, status: r.status ?? 'scanned', details: r.details ?? {} }));
+    kept.unshift(e);
+    return e;
+  })();
+  for (const f of findings) {
+    let e;
+    if (f.affected_component_id == null || f.affected_component_id === '') {
+      e = rootEntry();
+      f.affected_component_name = e.component_name;
+    } else {
+      const id = String(f.affected_component_id);
+      e = byKey.get(`${f.affected_component_type}\u0000${id}`) ?? firstOfId.get(id);
+      if (!e) { e = addEntry(mkInventory({ component_id: id, component_name: f.affected_component_name ?? id, type: f.affected_component_type ?? 'component', status: 'unknown' })); kept.push(e); }
+      if (f.affected_component_name == null) f.affected_component_name = e.component_name;
+    }
+    f.affected_component_id = e.component_id;
+    f.affected_component_type = e.type;
+  }
+
+  // ── findings: unique finding_id, root-level observation flag, one confidence scale, a boolean-or-null policy verdict
+  const seenId = new Map();
+  const outFindings = findings.map((f) => {
+    const observation = isObservation(f);
+    const base = f.finding_id || sha('finding', f.type, f.rule_id, f.affected_component_id, f.title);
+    const n = seenId.get(base) ?? 0;
+    seenId.set(base, n + 1);
+    return {
+      finding_id: n ? sha(base, n) : base,   // the same finding twice at the same place: numbered in report order, the first keeps the plain id
+      rule_id: f.rule_id ?? null,
+      title: f.title ?? f.rule_id ?? null,
+      affected_component_id: f.affected_component_id,
+      affected_component_name: f.affected_component_name ?? f.affected_component_id,
+      affected_component_type: f.affected_component_type,
+      severity: sev(f.severity),
+      confidence: normConfidence(f.confidence),
+      violate_policy: observation ? false : (f.violate_policy == null ? null : !!f.violate_policy),
+      status: f.status ?? STATUS.REACHABLE,
+      type: f.type,
+      observation,
+      details: f.details ?? {},
+    };
+  });
+
+  // ── inventory: normalized state, policy verdict, finding count, a parent that exists
+  const linked = new Map();
+  for (const f of outFindings) {
+    if (f.observation || f.status === STATUS.FALSE_POSITIVE) continue;
+    if (!linked.has(f.affected_component_id)) linked.set(f.affected_component_id, []);
+    linked.get(f.affected_component_id).push(f);
+  }
+  const outInventory = kept.map((c) => {
+    const fs_ = linked.get(c.component_id) || [];
+    const infected = fs_.some((f) => f.type === TYPES.INFECTION || f.type === TYPES.SC_INFECTION || f.type === TYPES.MAL);
+    let status = c.status ?? 'unknown';
+    if (status === 'unknown' && fs_.length) status = infected ? 'infected' : 'vulnerable';
+    const state = fs_.length ? (infected ? 'infected' : 'affected') : inventoryState(status);
+    let vp;
+    if (fs_.some((f) => f.violate_policy === true) || c.violate_policy === true) vp = true;   // a component's own true stays (SCA: inherited through the dependency graph)
+    else if (fs_.length) vp = fs_.every((f) => f.violate_policy === false) ? false : (c.violate_policy ?? null);
+    else vp = c.violate_policy ?? (state === 'clean' || state === 'present' ? false : null);
+    let parent = c.parent_component_id == null ? null : String(c.parent_component_id);
+    if (parent != null) { const pe = ids.has(parent) ? parent : firstOfId.get(parent)?.component_id; parent = pe && pe !== c.component_id ? pe : null; }
+    return {
+      component_id: c.component_id, component_name: c.component_name ?? c.component_id, type: c.type ?? 'component',
+      status, state, violate_policy: vp, finding_count: fs_.length, parent_component_id: parent, details: c.details ?? {},
+    };
+  });
+
+  // ── scopes: { scope_id, type, name, status, details }
+  const seenScope = new Map();
+  const outScopes = arr(t.scopes).filter(isObj).map((s) => {
+    const { scope_id: _sid, type, name, status, details, ...rest } = s;
+    const d = { ...(isObj(details) ? details : {}), ...rest };
+    let st = status;
+    if (isObj(st)) { d.status_detail = st; st = first(st.status, st.state, st.ok === false ? 'error' : null); }
+    const base = sha('scope', type ?? 'scope', name ?? '');
+    const n = seenScope.get(base) ?? 0;
+    seenScope.set(base, n + 1);
+    return { scope_id: n ? sha(base, n) : base, type: type ?? 'scope', name: name == null ? null : String(name), status: st == null || st === '' ? null : String(st), details: d };
+  });
+
+  // ── policy: { gate, decision, flags, … }
+  // gate.fail_on is always the threshold as text ("high", "3:high", "none", or a SAST / malware mode: "any", "valid", "exploitable", "confirmed"),
+  // whether the run recorded a string or the parsed --fail-on object ({ mode, severity, count }: vm / k8s / cloud / EASM); gate.severity_threshold
+  // is the severity it blocks at, or null when the gate is not a severity (a SAST mode, "none").
+  const p = isObj(t.policy) ? { ...t.policy } : {};
+  let gate = p.gate;
+  if (isObj(gate)) gate = 'fail_on' in gate ? { ...gate } : { fail_on: opts.fail_on ?? null, ...gate };
+  else if (gate != null && gate !== '') gate = { fail_on: gate };
+  else gate = opts.fail_on != null ? { fail_on: opts.fail_on } : null;
+  if (gate) {
+    const raw = gate.fail_on;
+    const text = raw == null || raw === '' ? null : String(fmtFailOn(raw)).toLowerCase();
+    const m = text && text.match(/^(?:\d+:)?(critical|high|medium|low|info)$/);
+    const { fail_on: _f, severity_threshold: st, ...restGate } = gate;
+    const parsed = isObj(raw) ? (({ severity: _s, ...r }) => r)(raw) : {};
+    gate = { fail_on: text, severity_threshold: st != null ? sev(st) : (m ? m[1] : null), ...parsed, ...restGate };
+  }
+  let decision = p.decision;
+  if (isObj(decision)) decision = { source: 'engine', ...decision };   // the scanner's own verdict (SCA)
+  else {
+    const n = outFindings.filter((f) => f.violate_policy === true).length;
+    const g = gate && gate.fail_on != null ? ` (fail on ${fmtFailOn(gate.fail_on)})` : '';
+    decision = {
+      allowed: n === 0,
+      reason: n ? `${n} finding(s) violate the policy${g}.` : (gate ? `No finding violates the policy${g}.` : 'No policy gate was set for this scan.'),
+      source: 'findings',
+    };
+  }
+  const { gate: _g, decision: _d, flags, ...restPolicy } = p;
+  const policy = { gate, decision, flags: isObj(flags) ? flags : {}, ...restPolicy };
+
+  const { root: _root, ...others } = t;
+  return { ...others, policy, findings: outFindings, inventory: outInventory, scopes: outScopes };
 }

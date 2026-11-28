@@ -20,15 +20,16 @@ was seen on it. SAST, SCA and cloud reports are not affected.
 | | a socket such a process listens on | `exposure.listener.<port>` | the socket (`network_service`) | app, address, port |
 | | a part of the artifact that could not be read | `coverage.gap` | the app, when the report has exactly one | app, text of the gap |
 | | the module cut a list off (more than it lists) | `coverage.behavior_apis`, `coverage.remote_hosts` | the app | app (, category, origin) |
-| runtime | a program running | `behavior.process` | the program (`application`) | scope, program |
-| | a listening socket | `exposure.listener.<port>` | the socket (`network_service`) | address, port, program |
-| | a container; the container engine not inspected | `behavior.container`, `coverage.containers` | `container`, `container_engine` | name, socket |
+| runtime | a program running | `behavior.process` | the program (`application`; `<scope>:<label>` in a container) | scope, program |
+| | a listening socket | `exposure.listener.<port>` | the socket (`network_service`; in a container its id starts with the scope) | address, port, scope |
+| | a container; the container engine not inspected | `behavior.container`, `coverage.containers` | `container` (id `container:<name>`), `container_engine` | name, socket |
 | | a Node.js process inspected / not inspected | `behavior.inspection`, `coverage.inspection` | the program (`application`) | scope, program |
 | vm · k8s · runtime | a passed / not-assessed check | the check id | the audited host (`host`) or cluster (`kubernetes_cluster`) | check, subject |
 | easm | an open port on a host | `exposure.port.<port>` | the port (`network_service`, id `host:port`) | host, port |
 
 `finding_id` is derived from what the observation is about, never from a pid, a count or a position, so the same observation has the same
-id in the next scan (a dashboard keeps its triage state). It is unique within a report.
+id in the next scan (a dashboard keeps its triage state). It is unique within a report. Every finding, not only observations, has one:
+see ./SCHEMA.md for the contract every report follows.
 
 ## Severity
 

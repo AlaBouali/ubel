@@ -11,6 +11,7 @@
 //                              sha256(rule + app + where in the app [+ the secret's fingerprint / redacted preview]); see findingId below
 //   dependency advisories      sha256("advisory-ecosystem-pkgname@version"), exactly as the SCA report keys them
 //   observations               sha256 of what they are about (app + artifact [+ origin]), never a pid or a count (see below)
+// parent_component_id   api / tool / process → the app · listening socket → the process · a module finding with no app → the scanned artifact
 import { arr, isObj, first, mkFinding, observe, mkInventory, depName, makeRel, uniq, applyFindingStatus, dedupeInventory, failOnPredicate, listenerRisk, isLoopback, sha, TYPES, isFindingType } from '../common.js';
 import { catalogType } from '../../mobile/lib/rules.js';
 import '../../package/lib/rules.js';   // the package and MCP catalogs register their rules in the shared table (mobile/lib/rules.js) when imported
@@ -143,9 +144,8 @@ export function translate(p, opts, H) {
   //             an offset, a pid or a count, which move between scans of the same code
   //   secret    a secret also adds the scanner's fingerprint (itself a hash: the secret is never part of the id) or, without one, its redacted
   //             preview, as in the SCA report: two secrets of one rule in one file are two findings
-  // Findings that still share all of these (the same rule firing twice at the same place) are numbered in report order, so every finding of a
-  // report has an id of its own; the first one keeps the plain hash, which is the one a fixed duplicate leaves behind.
-  const idCount = new Map();
+  // Findings that still share all of these (the same rule firing twice at the same place) are numbered in report order by common.js
+  // normalizeReport, so every finding of a report has an id of its own; the first one keeps the plain hash.
   const whereOf = (f) => {
     const loc = isObj(f.location) ? first(f.location.file, f.location.path, f.location.entry) : f.location;
     const w = first(f.artifact, f.file, f.path, f.file_path, f.entry, loc);
@@ -153,10 +153,7 @@ export function translate(p, opts, H) {
   };
   const findingId = (f, list, cid) => {
     const secret = list === 'secrets' ? String(first(f.fingerprint, f.match_preview, f.redacted) ?? '') : '';
-    const base = sha(String(f.rule ?? ''), cid ?? '', whereOf(f), secret);
-    const n = idCount.get(base) ?? 0;
-    idCount.set(base, n + 1);
-    return n ? sha(base, n) : base;
+    return sha(String(f.rule ?? ''), cid ?? '', whereOf(f), secret);
   };
 
   const push = (f, list) => {
@@ -259,7 +256,7 @@ export function translate(p, opts, H) {
         const apis = Object.entries(o?.apis || {});
         for (const [api, n] of apis) {
           const aid = `${cid}::${cat}::${api}`;
-          const inv = artifact(mkInventory({ component_id: aid, component_name: R.text(api), status: 'observed', type: 'api', details: R.deep({ app: cid, application: cname, behavior_category: cat, behavior_label: catLabel(cat), api, origins: {} }) }));
+          const inv = artifact(mkInventory({ component_id: aid, component_name: R.text(api), status: 'observed', type: 'api', parent_component_id: cid, details: R.deep({ app: cid, application: cname, behavior_category: cat, behavior_label: catLabel(cat), api, origins: {} }) }));
           inv.details.origins[origin] = { calls: n };
           out.findings.push(observe({
             component_id: aid, component_name: R.text(api), component_type: 'api',
@@ -313,7 +310,7 @@ export function translate(p, opts, H) {
       const tname = String(tl.name ?? 'unnamed');
       const caps = arr(tl.capabilities);
       const tid = `${cid}::tool::${tname}`;
-      artifact(mkInventory({ component_id: tid, component_name: tname, status: 'observed', type: 'tool', details: R.deep({ app: cid, application: cname, name: tname, description: tl.description ?? null, capabilities: caps, params: tl.params ?? [], annotations: tl.annotations ?? null }) }));
+      artifact(mkInventory({ component_id: tid, component_name: tname, status: 'observed', type: 'tool', parent_component_id: cid, details: R.deep({ app: cid, application: cname, name: tname, description: tl.description ?? null, capabilities: caps, params: tl.params ?? [], annotations: tl.annotations ?? null }) }));
       for (const cap of (caps.length ? caps : [null])) {
         out.findings.push(observe({
           component_id: tid, component_name: tname, component_type: 'tool',
@@ -333,7 +330,7 @@ export function translate(p, opts, H) {
       nth.set(key, i + 1);
       const pid = `${cid}::process::${key}${i ? `#${i}` : ''}`;
       const listening = arr(o.listening).filter((l) => isObj(l) && l.port != null);
-      artifact(mkInventory({ component_id: pid, component_name: `${cmd || 'process'} (pid ${o.pid})`, status: 'running', type: 'process', details: R.deep({ app: cid, application: cname, pid: o.pid, uid: o.uid, cmdline: o.cmdline, listening: listening.map((l) => `${l.addr}:${l.port}`) }) }));
+      artifact(mkInventory({ component_id: pid, component_name: `${cmd || 'process'} (pid ${o.pid})`, status: 'running', type: 'process', parent_component_id: cid, details: R.deep({ app: cid, application: cname, pid: o.pid, uid: o.uid, cmdline: o.cmdline, listening: listening.map((l) => `${l.addr}:${l.port}`) }) }));
       out.findings.push(observe({
         component_id: pid, component_name: `${cmd || 'process'} (pid ${o.pid})`, component_type: 'process',
         rule_id: 'behavior.mcp.process', finding_id: sha('behavior.mcp.process', cid, cmd, i),
@@ -344,7 +341,7 @@ export function translate(p, opts, H) {
       for (const l of listening) {
         const lid = `${l.addr}:${l.port}`;
         const { service, severity } = listenerRisk(l.addr, l.port);
-        artifact(mkInventory({ component_id: lid, component_name: lid, status: 'listening', type: 'network_service', details: { address: l.addr, port: l.port, program: cmd, scope: cname, service } }));
+        artifact(mkInventory({ component_id: lid, component_name: lid, status: 'listening', type: 'network_service', parent_component_id: pid, details: { address: l.addr, port: l.port, program: cmd, scope: cname, service } }));
         out.findings.push(observe({
           component_id: lid, component_name: lid, component_type: 'network_service',
           rule_id: `exposure.listener.${l.port}`, finding_id: sha('exposure.listener', cid, l.addr, l.port),
@@ -357,7 +354,7 @@ export function translate(p, opts, H) {
   }
 
   // Parts of the artifact the scan could not look at: a clean list over incomplete coverage must not read as "all clear". One finding per gap, on
-  // the app when the report has exactly one (a gap names no app, so with several it stays unattached).
+  // the app when the report has exactly one; a gap names no app, so with several it is about the scanned artifact (the report's root component).
   const gapApp = apps.length === 1 ? apps[0] : null;
   const gapId = gapApp ? R.rel(String(appId(gapApp))) : null, gapName = gapApp ? R.text(String(first(gapApp.name, gapApp.id))) : null;
   for (const gap of arr(p.analysis?.gaps)) {
@@ -372,9 +369,14 @@ export function translate(p, opts, H) {
   out.inventory = dedupeInventory(out.inventory);
   applyFindingStatus(out.inventory, out.findings);
 
+  // the target's own fields first: canonical type / name / status win (the target's own `type` / `status`, if any, stay as target_type / target_status)
   const t = p.target || {};
-  out.scopes.push({ type: t.kind === 'mcp-client' || t.kind === 'mcp-server' ? 'mcp' : 'artifact', ...R.deep(t), name: R.text(t.file ?? '') });
-  for (const c of arr(t.config_files)) out.scopes.push({ type: 'filesystem', name: R.rel(c.file), path: R.rel(c.file), client: c.client ?? null, scope: c.scope ?? null, servers: c.servers ?? null });
+  const td = R.deep(t);
+  for (const k of ['type', 'status']) if (k in td) { td[`target_${k}`] = td[k]; delete td[k]; }
+  out.scopes.push({ ...td, type: t.kind === 'mcp-client' || t.kind === 'mcp-server' ? 'mcp' : 'artifact', name: R.text(t.file ?? ''), status: p.analysis?.complete === false ? 'partial' : 'scanned' });
+  for (const c of arr(t.config_files)) out.scopes.push({ type: 'filesystem', name: R.rel(c.file), status: 'scanned', path: R.rel(c.file), client: c.client ?? null, scope: c.scope ?? null, servers: c.servers ?? null });
+  // what a finding about the scan as a whole (a gap with several apps, a finding naming no app) is about: the scanned artifact
+  const rootName = R.text(String(first(t.file, t.name, t.kind, 'artifact')));
 
   const meta = H.buildMetadata({
     payload: p, opts, os_meta: p.os_metadata, git: p.git_metadata, runtime: { arch: p.arch, node_version: p.runtime_version },
@@ -388,8 +390,9 @@ export function translate(p, opts, H) {
   return {
     metadata: meta,
     // flags.sast: what the static source analysis of ubel-package (SAST + malware engines) ran with and covered: engines, rules, custom rule directories, limits, counts
-    policy: { flags: { min_severity: p.min_severity ?? null, hidden_by_filter: p.hidden_by_filter ?? 0, ...(p.sast ? { sast: R.deep(p.sast) } : {}) }, gate: p.gate ?? null, limits: p.limits ?? null, analysis: p.analysis ?? null },
+    policy: { gate: p.gate ?? null, flags: { min_severity: p.min_severity ?? null, hidden_by_filter: p.hidden_by_filter ?? 0, ...(p.sast ? { sast: R.deep(p.sast) } : {}) }, limits: p.limits ?? null, analysis: p.analysis ?? null },
     ...out,
+    root: { component_id: rootName, component_name: rootName, type: 'artifact', status: p.analysis?.complete === false ? 'partially_assessed' : 'scanned', details: { kind: t.kind ?? null } },
     stats_extra: { source: { summary: p.summary ?? null, stats: p.stats ?? null, dependency_summary: p.dependency_summary ?? null }, notes: p.analysis_notes ?? null },
     diffs: dependencyDiffs(p.diffs, p),
     compliance_summary: p.compliance_summary ?? null,
@@ -404,8 +407,12 @@ export function restore(c) {
   // the module's own findings: not a dependency's advisory (`vuln` is a source vulnerability here; only canonical files written long ago used it for an advisory)
   const own = (f) => ![TYPES.INFECTION, TYPES.SC_VULN, TYPES.SC_INFECTION].includes(f.type);
   const cat = (k) => arr(c.findings).filter((f) => own(f) && f.details?.category === k).map((f) => f.details);
-  const t0 = arr(c.scopes).find((s) => s.type === 'artifact' || s.type === 'mcp') || {};
-  const { type: _t, name, ...target } = t0;
+  // a scope is { scope_id, type, name, status, details }; a file written before that has the target's fields on the scope itself
+  const s0 = arr(c.scopes).find((s) => s.type === 'artifact' || s.type === 'mcp') || {};
+  const { type: _t, name, status: _st, scope_id: _id, details: sd, ...flat } = s0;
+  const { target_type, target_status, ...target } = { ...flat, ...(sd || {}) };
+  if (target_type !== undefined) target.type = target_type;
+  if (target_status !== undefined) target.status = target_status;
   return {
     schema: `ubel-${si.scan_type}/1`, tool: c.metadata?.tool_info?.tool_cli ?? `ubel-${si.scan_type}`, tool_version: c.metadata?.tool_info?.tool_version,
     generated_at: si.generated_at, report_id: si.report_id, asset_id: si.asset_id, asset_name: si.asset_name, asset_type: si.asset_type, machine_id: si.machine_id,

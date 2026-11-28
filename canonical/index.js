@@ -1,5 +1,5 @@
 'use strict';
-// canonical/index.js — translation layer: original module payload → canonical report (schema 0.1.0).
+// canonical/index.js — translation layer: original module payload → canonical report (schema: SCHEMA_VERSION in ./common.js).
 //
 //   import { toCanonical, writeCanonical } from './canonical/index.js';
 //   const canon = toCanonical(originalPayload, { cwd, cli: 'ubel-vm', live: true, fail_on });
@@ -8,7 +8,7 @@
 // Adapters live in ./adapters (one per payload family); see each file's header for the field mapping.
 import fs from 'node:fs';
 import path from 'node:path';
-import { SCHEMA_VERSION, buildMetadata, buildStats, isBlocked, isObj, clone, makeRel } from './common.js';
+import { SCHEMA_VERSION, buildMetadata, buildStats, isBlocked, isObj, makeRel, normalizeReport } from './common.js';
 import * as sca from './adapters/sca.js';
 import * as sast from './adapters/sast.js';
 import * as cloud from './adapters/cloud.js';
@@ -45,10 +45,17 @@ export function detectFamily(p) {
 export function toCanonical(payload, opts = {}) {
   const family = opts.family || detectFamily(payload);
   if (!family || !ADAPTERS[family]) throw new Error('canonical: unrecognised report format (cannot pick an adapter)');
-  const t = ADAPTERS[family].translate(payload, opts, { buildMetadata });
+  // Every family goes through the same normalization (common.js normalizeReport, contract in ./SCHEMA.md): unique and stable finding ids,
+  // every finding tied to an inventory entry, one state / confidence / policy vocabulary, one scope and policy shape.
+  const raw = ADAPTERS[family].translate(payload, opts, { buildMetadata });
+  const t = normalizeReport(raw, { fail_on: opts.fail_on, scan_info: raw.metadata?.scan_info });
   const findings = t.findings;
   const inventory = t.inventory;
   t.metadata.scan_info.is_blocked = isBlocked(t.policy, findings);
+  // scan_family: which translator produced the report (sca · sast · cloud · posture (vm / k8s) · runtime · easm · appscan), next to scan_type (the tool)
+  const si = {};
+  for (const [k, v] of Object.entries(t.metadata.scan_info)) { si[k] = v; if (k === 'scan_type') si.scan_family = family; }
+  t.metadata.scan_info = si;
   const stats = buildStats(findings, inventory, t.stats_extra?.source ?? null);
   for (const [k, v] of Object.entries(t.stats_extra || {})) if (k !== 'source' && v != null) stats[k] = v;   // module-specific blocks only: diffs and threat_intel are root keys
 

@@ -153,7 +153,9 @@ function cnOpenInventory(i) {
   try { done = FAMILY.openInventory(i); } catch (e) { console.error('inventory modal failed', e); }
   if (!done) { const c = CANON.inventory[i]; cnGenericModal('inventory', c.type, c.component_name, '', c.details); }
 }
-function cnOpenScope(i) { const s = CANON.scopes[i]; cnGenericModal('scope', s.type, s.name || s.type, s.path || s.name || '', s); }
+// A scope is { scope_id, type, name, status, details }; a file written before that has its fields on the scope itself. One flat view of both.
+function cnScopeView(s) { const v = Object.assign({}, s.details || {}, s); delete v.details; return v; }
+function cnOpenScope(i) { const s = cnScopeView(CANON.scopes[i]); cnGenericModal('scope', s.type, s.name || s.type, s.path || s.name || '', s); }
 
 // ── dashboard ───────────────────────────────────────────────────────────────────────────────────────
 function cnRenderDashboard() {
@@ -289,8 +291,8 @@ function cnSetupScopes() {
   sec.innerHTML = '<h2 class="text-xl font-bold">Scopes</h2>' + Object.keys(by).map(function (t) {
     return '<div class="space-y-3"><h3 class="text-sm font-semibold uppercase tracking-widest text-neutral-400">' + cnEsc(cnTitle(t)) + ' (' + by[t].length + ')</h3><div class="glass rounded-xl overflow-hidden"><table class="w-full text-left text-sm"><thead class="bg-neutral-800/50 text-neutral-400 uppercase text-[10px] tracking-widest"><tr><th class="px-6 py-4">Name</th><th>Status</th><th>Details</th></tr></thead><tbody class="divide-y divide-neutral-800">'
       + by[t].slice(0, 500).map(function (i) {
-        const s = S[i];
-        const det = Object.keys(s).filter(function (k) { return k !== 'type' && k !== 'name' && k !== 'status' && s[k] !== null && typeof s[k] !== 'object'; }).slice(0, 4).map(function (k) { return k + '=' + s[k]; }).join(' · ');
+        const s = cnScopeView(S[i]);
+        const det = Object.keys(s).filter(function (k) { return k !== 'type' && k !== 'name' && k !== 'status' && k !== 'scope_id' && s[k] !== null && typeof s[k] !== 'object'; }).slice(0, 4).map(function (k) { return k + '=' + s[k]; }).join(' · ');
         return '<tr class="hover:bg-neutral-800/30 transition-colors cursor-pointer" data-scope="' + i + '"><td class="px-6 py-4 mono text-xs break-all">' + cnEsc(s.name) + '</td><td class="px-6 py-4 text-xs text-neutral-400">' + cnEsc(s.status || 'Scanned') + '</td><td class="px-6 py-4 text-xs text-neutral-500 break-all">' + cnEsc(det) + '</td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }).join('');

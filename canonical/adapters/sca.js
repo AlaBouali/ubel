@@ -2,8 +2,11 @@
 // SCA (ubel-npm / pip / … / docker / os / secrets / license / resbom) → canonical.
 // Original keys used: vulnerabilities[], inventory[], secrets.findings[], policy, decision, scan_info, tool_info,
 // os_metadata, git_metadata, runtime, stats, compliance_summary, executive_summary, diffs, threat_intel.
-import { arr, isObj, first, mkFinding, observe, mkInventory, depName, makeRel, uniq, applyFindingStatus, dedupeInventory, TYPES } from '../common.js';
-import { sha } from '../common.js';
+//
+// finding_id   advisories   sha256("advisory-ecosystem-pkgname@version"): the rule id (the same in the EASM and app-scan reports)
+//              secrets      sha256(rule, file, the scanner's fingerprint or the redacted preview); the file is an inventory entry (`file`)
+//              licenses     sha256("license", component, license): the same observation when the license is re-rated
+import { arr, isObj, first, mkFinding, observe, mkInventory, depName, makeRel, uniq, applyFindingStatus, dedupeInventory, sha, TYPES } from '../common.js';
 
 export const family = 'sca';
 
@@ -33,23 +36,27 @@ export function translate(p, opts, H) {
       component_name: depName(v.affected_dependency, v.ecosystem, v.affected_dependency_version),
       component_type: 'dependency',
       severity: v.severity,
-      confidence: "high", //first(v.release_confidence?.level, v.release_confidence, null),
+      // OS packages carry how sure the engine is of the installed release (sca/suggested_fixes.js release_confidence); everything else is an exact match
+      confidence: first(v.release_confidence?.level, typeof v.release_confidence === 'string' ? v.release_confidence : null, 'high'),
       violate_policy: v.is_policy_violation ?? (v.policy_decision != null ? v.policy_decision === 'block' : null),
       type: v.is_infection ? TYPES.SC_INFECTION : TYPES.SC_VULN,
       details: R.deep({ ...v, affected_dependency_sequences: seqFor(v, cid) }),
     }));
   }
 
+  const secretFiles = new Map();
   for (const s of arr(p.secrets?.findings)) {
+    const file = R.rel(s.file_path);
+    if (file && !secretFiles.has(file)) secretFiles.set(file, mkInventory({ component_id: file, component_name: file, status: 'unknown', type: 'file', details: { path: file } }));
     out.findings.push(mkFinding({
       // rule + file + the scanner's own fingerprint (itself a hash of rule, path and secret: the secret is never stored). Without a fingerprint the
       // redacted preview stands in. Same granularity as the engine's own de-duplication (rule, file, preview).
-      finding_id: sha(s.id, R.rel(s.file_path), s.fingerprint ?? s.match_preview),
+      finding_id: sha(s.id, file, s.fingerprint ?? s.match_preview),
       rule_id: s.id,
       title: s.title || s.secret_type || s.id,
-      component_id: R.rel(s.file_path),
-      component_name: s.line != null ? `${R.rel(s.file_path)}:${s.line}` : R.rel(s.file_path),
-      component_type: 'code',
+      component_id: file,
+      component_name: s.line != null ? `${file}:${s.line}` : file,
+      component_type: 'file',
       severity: s.severity,
       // The scanner emits no confidence of its own. Its generic rules (category "Generic": generic-fallback, generic-key-value-credential) are
       // heuristic (a key name next to a value), every other rule matches a vendor-specific format: those are the two levels.
@@ -74,6 +81,7 @@ export function translate(p, opts, H) {
       details: R.deep(c),
     }));
   }
+  out.inventory.push(...secretFiles.values());
   applyFindingStatus(out.inventory, out.findings);
   // A component with no findings was evaluated and cannot violate the policy: "ok", not "not evaluated" (null). Only reached when
   // the payload's inventory item carries no is_policy_violation of its own.
@@ -89,7 +97,7 @@ export function translate(p, opts, H) {
     const cid = c.id ?? `${c.name}@${c.version}`;
     const lic = first(li.spdx, typeof c.license === 'string' ? c.license : null, 'no license declared');
     out.findings.push(observe({
-      finding_id: sha(cid, `license.${risk}`, lic),
+      finding_id: sha('license', cid, lic),
       rule_id: `license.${risk}`,
       title: `${risk === 'unknown' ? 'Unrecognised or missing license' : `${risk === 'high' ? 'Strong-copyleft / proprietary' : 'Weak-copyleft'} license`}: ${lic}`,
       component_id: cid,
@@ -103,9 +111,9 @@ export function translate(p, opts, H) {
   }
 
   // scopes: what was scanned
-  out.scopes.push({ type: si.scan_scope === 'container-image' ? 'container_image' : 'filesystem', name: '.', path: '.', scope: si.scan_scope ?? null, scan_type: si.type ?? null });
+  out.scopes.push({ type: si.scan_scope === 'container-image' ? 'container_image' : 'filesystem', name: '.', status: 'scanned', path: '.', scope: si.scan_scope ?? null, scan_type: si.type ?? null });
   for (const e of uniq([...arr(si.ecosystems), ...out.inventory.map((i) => i.details?.ecosystem)])) {
-    out.scopes.push({ type: 'ecosystem', name: e, components: out.inventory.filter((i) => i.details?.ecosystem === e).length });
+    out.scopes.push({ type: 'ecosystem', name: e, status: 'scanned', components: out.inventory.filter((i) => i.details?.ecosystem === e).length });
   }
 
   const git = p.git_metadata || {};
@@ -124,7 +132,8 @@ export function translate(p, opts, H) {
 
   return {
     metadata: meta,
-    policy: { flags: { scan_scope: si.scan_scope ?? null, vulnerability_scan: si.vulnerability_scan ?? null, engine: p.engine ?? null }, policy: p.policy ?? null, decision: p.decision ?? null },
+    // gate: the policy the engine evaluated (sca/policy.js), its severity_threshold as fail_on; decision: the engine's verdict (allowed / reason)
+    policy: { gate: isObj(p.policy) ? { fail_on: p.policy.severity_threshold ?? null, ...p.policy } : null, decision: p.decision ?? null, flags: { scan_scope: si.scan_scope ?? null, vulnerability_scan: si.vulnerability_scan ?? null, engine: p.engine ?? null } },
     ...out,
     stats_extra: { source: p.stats ?? null, findings_summary: p.findings_summary ?? null },
     diffs: p.diffs ?? null,

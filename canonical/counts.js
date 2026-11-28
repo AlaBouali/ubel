@@ -19,6 +19,7 @@
 //     violating_policy       = by_policy.violates_policy (kept: older consumers read this name)
 //   stats.inventory
 //     total
+//     by_state       affected · infected · clean · partial · not_assessed · filtered · present   (inventory.state: the same words for every family)
 //     by_status      vulnerable · infected · not_queried · safe                         (see INVENTORY_STATE_ALIASES; any other state follows)
 //     by_policy      violates_policy · policy_safe · not_evaluated
 //     by_type        component types as found
@@ -54,6 +55,28 @@ export const INVENTORY_STATE_ALIASES = {
   clean: 'safe', compliant: 'safe',
   undetermined: 'not_queried', not_queryable: 'not_queried', 'not queried': 'not_queried', 'not-queried': 'not_queried',
 };
+// inventory.state: what a component's state means, in the same words for every family (inventory.status keeps the module's own word).
+// canonical/common.js normalizeReport() sets it: from the component's findings when it has any (observations and false positives aside),
+// otherwise from its status.
+//   affected      at least one finding is about it (vulnerable, misconfigured, non_compliant, at_risk …)
+//   infected      at least one finding says it is malicious (mal, sc_infection)
+//   clean         it was assessed and nothing was found (clean, compliant, safe, assessed, scanned; all findings dismissed)
+//   partial       it was only partly assessed: findings may be missing (partially_assessed, partial)
+//   not_assessed  it was found but could not be assessed (undetermined, not_queryable, unassessed, error, skipped, denied …)
+//   filtered      it has findings, all below the report's minimum severity, so none is in the report
+//   present       it was seen; the scan makes no claim about it either way (running, listening, open, observed …)
+export const INVENTORY_NORMAL_STATES = ['affected', 'infected', 'clean', 'partial', 'not_assessed', 'filtered', 'present'];
+const STATE_OF_STATUS = {
+  vulnerable: 'affected', misconfigured: 'affected', non_compliant: 'affected', at_risk: 'affected', affected: 'affected',
+  infected: 'infected',
+  clean: 'clean', compliant: 'clean', safe: 'clean', dismissed: 'clean', assessed: 'clean', scanned: 'clean',
+  partially_assessed: 'partial', partial: 'partial',
+  undetermined: 'not_assessed', not_queryable: 'not_assessed', not_queried: 'not_assessed', unassessed: 'not_assessed', error: 'not_assessed',
+  skipped: 'not_assessed', denied: 'not_assessed', unavailable: 'not_assessed', not_assessed: 'not_assessed',
+  filtered: 'filtered',
+};
+export const inventoryState = (status) => STATE_OF_STATUS[String(status ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_')] ?? 'present';
+
 export const stateKey = (s) => {
   const v = String(s ?? 'unknown').trim().toLowerCase() || 'unknown';
   return INVENTORY_STATE_ALIASES[v] ?? v;
@@ -109,8 +132,9 @@ export function buildCounts(findings, inventory) {
     if ((f.status ?? STATUS.REACHABLE) === STATUS.REACHABLE && sv !== 'info') reachableActionable++;   // informational findings (normal behaviors, passed checks) are not alarms
   }
 
-  const ic = { by_status: zero(INVENTORY_STATES), by_policy: zero(POLICY), by_type: {} };
+  const ic = { by_state: zero(INVENTORY_NORMAL_STATES), by_status: zero(INVENTORY_STATES), by_policy: zero(POLICY), by_type: {} };
   for (const c of I) {
+    bump(ic.by_state, c.state ?? inventoryState(c.status));   // a canonical file written before inventory.state existed: from its status
     bump(ic.by_status, stateKey(c.status));
     bump(ic.by_policy, policyKey(c.violate_policy));
     bump(ic.by_type, c.type ?? 'unknown');

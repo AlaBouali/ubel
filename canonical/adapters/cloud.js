@@ -15,8 +15,13 @@
 //   cloud_account    the account / project / subscription scanned (accounts{})
 //   cloud_region     every region scanned (regions{}, and any region a resource or finding is in). A resource with no region (IAM, firewall
 //                    rules, project / subscription settings) is in no region: its id says "global" and it adds no cloud_region.
-import { arr, isObj, first, mkFinding, observe, mkInventory, uniq, applyFindingStatus, dedupeInventory, failOnPredicate, TYPES } from '../common.js';
-import { sha } from '../common.js';
+//
+// finding_id   findings       sha256(check, provider, region, resource, service): the component the finding is about plus the check, with the region
+//                             read the same way the component id reads it (regionOf), so an account-wide finding keeps its id whichever regions were scanned
+//              coverage       sha256("coverage.provider", provider): the same observation whatever the provider's status, so a provider that goes from
+//                             "partial" to "scanned" updates the observation instead of closing one and opening another
+// parent_component_id   cloud_resource → its region, else its account, else its provider · cloud_region / cloud_account → the provider
+import { arr, isObj, first, mkFinding, observe, mkInventory, uniq, applyFindingStatus, dedupeInventory, failOnPredicate, sha, TYPES } from '../common.js';
 export const family = 'cloud';
 
 const lastSeg = (r) => { const s = String(r ?? ''); const m = s.split(/[/:]/).filter(Boolean); return m.length ? m[m.length - 1] : s; };
@@ -41,6 +46,13 @@ export function translate(p, opts, H) {
 
   const accounts = isObj(p.accounts) ? p.accounts : {};
   const accountOf = (x) => x.account ?? accounts[x.provider] ?? null;
+  // The entry a resource belongs to: its region when it has one, otherwise the account, otherwise the provider (a global resource).
+  const parentOf = (x) => {
+    const prov = x.provider ?? 'unknown', region = regionOf(x), acct = accountOf(x);
+    if (region) return `${prov}:${region}`;
+    if (acct != null && acct !== '') return `${prov}:account:${acct}`;
+    return `provider:${prov}`;
+  };
 
   // The inspected resources first: dedupeInventory keeps the first entry of an id, and this one knows more (it can be unassessed / filtered).
   for (const r of arr(p.resources)) {
@@ -48,7 +60,7 @@ export function translate(p, opts, H) {
     const comp = componentOf(r);
     const findings = Number(r.findings) || 0, hidden = Number(r.hidden_findings) || 0;
     out.inventory.push(mkInventory({
-      component_id: comp.id, component_name: comp.name, type: 'cloud_resource',
+      component_id: comp.id, component_name: comp.name, type: 'cloud_resource', parent_component_id: parentOf(r),
       // 'unknown' becomes "clean" below when no finding is about the resource; the other two are never overwritten by that.
       status: r.assessed === false ? 'unassessed' : (!findings && hidden ? 'filtered' : 'unknown'),
       details: {
@@ -61,7 +73,7 @@ export function translate(p, opts, H) {
   for (const f of arr(p.findings)) {
     const comp = componentOf(f);
     out.findings.push(mkFinding({
-      finding_id: sha(f.check, f.provider ?? '',f.region ?? '', f.resource ?? '', f.service ?? ''),
+      finding_id: sha(f.check, f.provider ?? '', regionOf(f), f.resource ?? '', f.service ?? ''),
       rule_id: f.check,
       title: f.title,
       component_id: comp.id,
@@ -74,16 +86,18 @@ export function translate(p, opts, H) {
       details: f,
     }));
     out.inventory.push(mkInventory({
-      component_id: comp.id, component_name: comp.name, status: 'unknown', type: 'cloud_resource',
+      component_id: comp.id, component_name: comp.name, status: 'unknown', type: 'cloud_resource', parent_component_id: parentOf(f),
       details: { resource: f.resource ?? null, provider: f.provider ?? null, service: f.service ?? null, region: regionOf(f) || null, account: accountOf(f) },
     }));
   }
+  // A region belongs to the account scanned in it, or to the provider when the report names no account.
+  const regionParent = (prov) => (accounts[prov] != null && accounts[prov] !== '' ? `${prov}:account:${accounts[prov]}` : `provider:${prov}`);
   const regions = isObj(p.regions) ? p.regions : {};
   for (const [prov, list] of Object.entries(regions)) {
     for (const r of arr(list)) {
       const rid = typeof r === 'string' ? r : first(r.region, r.name, r.id);
-      out.inventory.push(mkInventory({ component_id: `${prov}:${rid}`, component_name: String(rid), status: 'scanned', type: 'cloud_region', details: { provider: prov, region: rid, ...(isObj(r) ? r : {}) } }));
-      out.scopes.push({ type: 'cloud_region', name: String(rid), provider: prov });
+      out.inventory.push(mkInventory({ component_id: `${prov}:${rid}`, component_name: String(rid), status: 'scanned', type: 'cloud_region', parent_component_id: regionParent(prov), details: { provider: prov, region: rid, ...(isObj(r) ? r : {}) } }));
+      out.scopes.push({ type: 'cloud_region', name: `${prov}:${rid}`, status: 'scanned', provider: prov, region: rid });
     }
   }
   // A region a resource or a finding names is a scanned region even when regions{} does not list it (GCP / Azure report none). After regions{}:
@@ -91,7 +105,7 @@ export function translate(p, opts, H) {
   for (const f of [...arr(p.resources), ...arr(p.findings)]) {
     const region = isObj(f) ? regionOf(f) : '';
     if (!region) continue;
-    out.inventory.push(mkInventory({ component_id: `${f.provider ?? 'unknown'}:${region}`, component_name: region, status: 'scanned', type: 'cloud_region', details: { provider: f.provider ?? null, region } }));
+    out.inventory.push(mkInventory({ component_id: `${f.provider ?? 'unknown'}:${region}`, component_name: region, status: 'scanned', type: 'cloud_region', parent_component_id: regionParent(f.provider ?? 'unknown'), details: { provider: f.provider ?? null, region } }));
   }
   // Providers and the account behind each one. The provider's component id is the one its coverage observations use (`provider:<name>`).
   const provName = (x) => (typeof x === 'string' ? x : first(x?.name, x?.provider));
@@ -104,13 +118,14 @@ export function translate(p, opts, H) {
   }
   for (const [prov, acct] of Object.entries(isObj(p.accounts) ? p.accounts : {})) {
     if (acct == null || acct === '') continue;
-    out.inventory.push(mkInventory({ component_id: `${prov}:account:${acct}`, component_name: String(acct), status: 'scanned', type: 'cloud_account', details: { provider: prov, account: acct } }));
+    out.inventory.push(mkInventory({ component_id: `${prov}:account:${acct}`, component_name: String(acct), status: 'scanned', type: 'cloud_account', parent_component_id: `provider:${prov}`, details: { provider: prov, account: acct } }));
   }
   out.inventory = dedupeInventory(out.inventory);
   applyFindingStatus(out.inventory, out.findings, { vulnerable: 'misconfigured' });
   for (const prov of arr(p.providers)) {
     const name = typeof prov === 'string' ? prov : first(prov.name, prov.provider);
-    out.scopes.push({ type: 'cloud', name, account: (isObj(p.accounts) ? p.accounts[name] : null) ?? null, status: arr(p.provider_status).find((s) => s.provider === name) ?? null });
+    const ps = arr(p.provider_status).find((s) => s && s.provider === name) ?? null;
+    out.scopes.push({ type: 'cloud', name, status: ps ? String(ps.status ?? (ps.ok === false ? 'error' : 'scanned')) : 'scanned', account: (isObj(p.accounts) ? p.accounts[name] : null) ?? null, reason: ps?.reason ?? null });
   }
 
   // What was and was not assessed, per provider (observations, appended after the findings). A provider that was scanned in full is the
@@ -120,6 +135,7 @@ export function translate(p, opts, H) {
     const st = String(ps.status ?? (ps.ok === false ? 'error' : 'scanned'));
     const ok = st === 'scanned';
     out.findings.push(observe({
+      finding_id: sha('coverage.provider', ps.provider),
       rule_id: `coverage.provider.${st}`,
       title: ok ? `Provider ${String(ps.provider).toUpperCase()} scanned` : `Provider ${String(ps.provider).toUpperCase()} ${st === 'skipped' ? 'skipped' : st === 'partial' ? 'only partly scanned' : 'not scanned (' + st + ')'}`,
       component_id: `provider:${ps.provider}`, component_name: String(ps.provider), component_type: 'cloud_provider',
@@ -145,7 +161,7 @@ export function translate(p, opts, H) {
   });
   return {
     metadata: meta,
-    policy: { flags: { ...(p.scan_options || {}), region_source: p.region_source ?? null }, gate: opts.fail_on != null ? { fail_on: opts.fail_on } : null },
+    policy: { gate: opts.fail_on != null ? { fail_on: opts.fail_on } : null, flags: { ...(p.scan_options || {}), region_source: p.region_source ?? null } },
     ...out,
     stats_extra: { source: p.stats ?? null },
     diffs: p.diffs ?? null,

@@ -1,0 +1,1039 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/arcane-spark/ubel-node/schemas/0.1.0.json",
+  "title": "UBEL canonical report 0.1.0",
+  "description": "The canonical report every UBEL scanner writes (latest.<tag>.json / report.<tag>.json), whatever the family. canonical/index.js toCanonical() produces it and canonical/common.js normalizeReport() guarantees it; canonical/SCHEMA.md explains every field. Not expressible in JSON Schema, but also guaranteed: findings[].finding_id, inventory[].component_id and scopes[].scope_id are unique within a report; every finding's affected_component_id + affected_component_type is an inventory entry of the same report; every non-null parent_component_id is a component_id of the same report; metadata.scan_info.is_blocked === !policy.decision.allowed. `details` objects are each module's own record and are not described here.",
+  "type": "object",
+  "required": [
+    "schema",
+    "metadata",
+    "policy",
+    "findings",
+    "inventory",
+    "stats",
+    "diffs",
+    "threat_intel",
+    "compliance_summary",
+    "executive_summary",
+    "scopes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "0.1.0"
+    },
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "policy": {
+      "$ref": "#/$defs/policy"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "inventory": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/inventoryEntry"
+      }
+    },
+    "stats": {
+      "$ref": "#/$defs/stats"
+    },
+    "diffs": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "The module's own comparison with its previous run; its shape differs per family (treat as details). Compare finding_id between reports for a uniform view."
+    },
+    "threat_intel": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "CISA KEV / FIRST EPSS feed status; null for scanners without advisories."
+    },
+    "compliance_summary": {
+      "type": [
+        "object",
+        "array",
+        "null"
+      ],
+      "description": "Family-specific (treat as details)."
+    },
+    "executive_summary": {
+      "type": [
+        "object",
+        "array",
+        "string",
+        "null"
+      ],
+      "description": "Family-specific (treat as details)."
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/scope"
+      }
+    }
+  },
+  "$defs": {
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "details": {
+      "type": "object",
+      "description": "The module's own record (family-specific)."
+    },
+    "severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info",
+        "unknown"
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "required": [
+        "scan_info",
+        "tool_info",
+        "environment",
+        "git_metadata"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "scan_info": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "generated_at",
+            "status",
+            "is_blocked",
+            "called_via",
+            "scan_type",
+            "scan_family",
+            "scan_scope",
+            "ecosystems",
+            "vulnerability_scan",
+            "report_id",
+            "asset_id",
+            "asset_name",
+            "asset_type",
+            "machine_id",
+            "machine_name"
+          ],
+          "properties": {
+            "generated_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "ISO 8601 time the scanner finished"
+            },
+            "status": {
+              "enum": [
+                "completed",
+                "partial"
+              ],
+              "description": "partial: part of the scan could not be done; findings may be missing"
+            },
+            "is_blocked": {
+              "type": "boolean",
+              "description": "= !policy.decision.allowed"
+            },
+            "called_via": {
+              "type": "string",
+              "description": "cli, or the editor / integration that ran the scanner"
+            },
+            "scan_type": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "the tool (npm, pip, docker, analyze, malware, cloud, vm, k8s, runtime, url, domain, host, easm, mobile, binary, package, mcp-client, mcp-server …): the module's own word"
+            },
+            "scan_family": {
+              "enum": [
+                "sca",
+                "sast",
+                "cloud",
+                "posture",
+                "runtime",
+                "easm",
+                "appscan"
+              ],
+              "description": "which translator produced the report: route on this"
+            },
+            "scan_scope": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "what kind of target was scanned, in the module's own word"
+            },
+            "ecosystems": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "vulnerability_scan": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "report_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "asset_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "asset_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "asset_type": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "machine_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "tool_info": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tool_name",
+            "tool_version",
+            "tool_cli",
+            "license",
+            "author"
+          ],
+          "properties": {
+            "tool_name": {
+              "type": "string"
+            },
+            "tool_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tool_cli": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "license": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "author": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "environment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "os_id",
+            "os_name",
+            "os_version",
+            "os_arch",
+            "os_release",
+            "cwd",
+            "node_version"
+          ],
+          "properties": {
+            "os_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "os_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "os_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "os_arch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "os_release": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "node_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "git_metadata": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "url",
+            "branch",
+            "latest_commit"
+          ],
+          "properties": {
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "latest_commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "required": [
+        "gate",
+        "decision",
+        "flags"
+      ],
+      "description": "gate / decision / flags are uniform; further keys are family-specific (profile, checks, engine, targets, allow_private, limits, analysis …).",
+      "properties": {
+        "gate": {
+          "oneOf": [
+            {
+              "type": "null",
+              "description": "no gate was set for this scan"
+            },
+            {
+              "type": "object",
+              "required": [
+                "fail_on",
+                "severity_threshold"
+              ],
+              "properties": {
+                "fail_on": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "the threshold as text: \"high\", \"3:high\" (more than 3 at high or above), \"none\", or a SAST / malware mode (\"any\", \"valid\", \"exploitable\", \"confirmed\")"
+                },
+                "severity_threshold": {
+                  "enum": [
+                    "critical",
+                    "high",
+                    "medium",
+                    "low",
+                    "info",
+                    null
+                  ],
+                  "description": "the severity the gate blocks at; null when the gate is not a severity"
+                }
+              },
+              "additionalProperties": true
+            }
+          ]
+        },
+        "decision": {
+          "type": "object",
+          "required": [
+            "allowed",
+            "reason",
+            "source"
+          ],
+          "additionalProperties": true,
+          "properties": {
+            "allowed": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "enum": [
+                "engine",
+                "findings"
+              ],
+              "description": "engine: the scanner's own verdict (SCA); findings: derived from findings[].violate_policy"
+            }
+          }
+        },
+        "flags": {
+          "type": "object",
+          "description": "the run's options (keys differ per family)"
+        }
+      },
+      "additionalProperties": true
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "finding_id",
+        "rule_id",
+        "title",
+        "affected_component_id",
+        "affected_component_name",
+        "affected_component_type",
+        "severity",
+        "confidence",
+        "violate_policy",
+        "status",
+        "type",
+        "observation",
+        "details"
+      ],
+      "properties": {
+        "finding_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "unique in the report and stable across scans: key triage state on it"
+        },
+        "rule_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the check / rule; for a dependency advisory \"<advisory>-<ecosystem>-<name>@<version>\" in every family"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "affected_component_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "with affected_component_type, always an inventory entry of the same report"
+        },
+        "affected_component_name": {
+          "type": "string"
+        },
+        "affected_component_type": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/severity"
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low",
+            null
+          ]
+        },
+        "violate_policy": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "null: no gate applies; always false for an observation"
+        },
+        "status": {
+          "enum": [
+            "reachable",
+            "non reachable",
+            "false positive"
+          ]
+        },
+        "type": {
+          "enum": [
+            "vuln",
+            "mal",
+            "secret",
+            "misconfig",
+            "hardening",
+            "integrity",
+            "sc_vuln",
+            "sc_infection",
+            "behavior",
+            "exposure",
+            "license",
+            "coverage",
+            "code",
+            "infection"
+          ],
+          "description": "what kind of thing it is (canonical/types.js); code and infection are retired and only appear for a rule no catalog knows / in files written earlier"
+        },
+        "observation": {
+          "type": "boolean",
+          "description": "normal or informative (passed check, capability, open port, coverage gap): never an alarm, never a policy violation"
+        },
+        "details": {
+          "$ref": "#/$defs/details"
+        }
+      },
+      "if": {
+        "properties": {
+          "observation": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "violate_policy": {
+            "const": false
+          }
+        }
+      }
+    },
+    "inventoryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "component_id",
+        "component_name",
+        "type",
+        "status",
+        "state",
+        "violate_policy",
+        "finding_count",
+        "parent_component_id",
+        "details"
+      ],
+      "properties": {
+        "component_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "unique in the report, stable across scans"
+        },
+        "component_name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "description": "dependency, application, code, file, url, domain, ip, network_service, host, container, container_engine, cloud_resource, cloud_region, cloud_account, cloud_provider, kubernetes_resource, kubernetes_cluster, filesystem, host_object, api, tool, process, artifact, scan_target …"
+        },
+        "status": {
+          "type": "string",
+          "description": "the module's own word, unchanged (vulnerable, misconfigured, non_compliant, running, open …)"
+        },
+        "state": {
+          "enum": [
+            "affected",
+            "infected",
+            "clean",
+            "partial",
+            "not_assessed",
+            "filtered",
+            "present"
+          ],
+          "description": "the same words for every family (canonical/counts.js INVENTORY_NORMAL_STATES): filter on this"
+        },
+        "violate_policy": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "null: not evaluated"
+        },
+        "finding_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "findings about it, observations and false positives aside"
+        },
+        "parent_component_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the inventory entry it belongs to; a component_id of the same report"
+        },
+        "details": {
+          "$ref": "#/$defs/details"
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope_id",
+        "type",
+        "name",
+        "status",
+        "details"
+      ],
+      "properties": {
+        "scope_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "sha256(\"scope\", type, name), unique in the report"
+        },
+        "type": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "scanned, partial, skipped, error, or the module's own word"
+        },
+        "details": {
+          "$ref": "#/$defs/details"
+        }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "required": [
+        "findings",
+        "inventory",
+        "source"
+      ],
+      "description": "findings / inventory are uniform (canonical/counts.js); source and any other block (coverage, compliance_posture, runtime_summary, findings_summary, notes) are family-specific.",
+      "properties": {
+        "findings": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "total",
+            "by_severity",
+            "by_status",
+            "by_verification",
+            "by_policy",
+            "by_kev",
+            "by_type",
+            "by_confidence",
+            "reachable_actionable",
+            "violating_policy"
+          ],
+          "properties": {
+            "total": {
+              "$ref": "#/$defs/count"
+            },
+            "by_severity": {
+              "type": "object",
+              "description": "every fixed key present (0 when none)",
+              "required": [
+                "critical",
+                "high",
+                "medium",
+                "low",
+                "info",
+                "unknown"
+              ],
+              "properties": {
+                "critical": {
+                  "$ref": "#/$defs/count"
+                },
+                "high": {
+                  "$ref": "#/$defs/count"
+                },
+                "medium": {
+                  "$ref": "#/$defs/count"
+                },
+                "low": {
+                  "$ref": "#/$defs/count"
+                },
+                "info": {
+                  "$ref": "#/$defs/count"
+                },
+                "unknown": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "by_status": {
+              "type": "object",
+              "description": "finding.status",
+              "required": [
+                "reachable",
+                "non reachable",
+                "false positive"
+              ],
+              "properties": {
+                "reachable": {
+                  "$ref": "#/$defs/count"
+                },
+                "non reachable": {
+                  "$ref": "#/$defs/count"
+                },
+                "false positive": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "by_verification": {
+              "type": "object",
+              "description": "details.is_valid true / false / absent",
+              "required": [
+                "verified",
+                "false_positive",
+                "unverified"
+              ],
+              "properties": {
+                "verified": {
+                  "$ref": "#/$defs/count"
+                },
+                "false_positive": {
+                  "$ref": "#/$defs/count"
+                },
+                "unverified": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "by_policy": {
+              "type": "object",
+              "description": "violate_policy true / false / null",
+              "required": [
+                "violates_policy",
+                "policy_safe",
+                "not_evaluated"
+              ],
+              "properties": {
+                "violates_policy": {
+                  "$ref": "#/$defs/count"
+                },
+                "policy_safe": {
+                  "$ref": "#/$defs/count"
+                },
+                "not_evaluated": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "by_kev": {
+              "type": "object",
+              "description": "advisories only",
+              "required": [
+                "kev",
+                "non_kev",
+                "unknown"
+              ],
+              "properties": {
+                "kev": {
+                  "$ref": "#/$defs/count"
+                },
+                "non_kev": {
+                  "$ref": "#/$defs/count"
+                },
+                "unknown": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "by_type": {
+              "type": "object",
+              "description": "finding.type",
+              "required": [
+                "vuln",
+                "sc_vuln",
+                "sc_infection",
+                "secret",
+                "mal",
+                "misconfig",
+                "hardening",
+                "integrity",
+                "behavior",
+                "exposure",
+                "license",
+                "coverage"
+              ],
+              "properties": {
+                "vuln": {
+                  "$ref": "#/$defs/count"
+                },
+                "sc_vuln": {
+                  "$ref": "#/$defs/count"
+                },
+                "sc_infection": {
+                  "$ref": "#/$defs/count"
+                },
+                "secret": {
+                  "$ref": "#/$defs/count"
+                },
+                "mal": {
+                  "$ref": "#/$defs/count"
+                },
+                "misconfig": {
+                  "$ref": "#/$defs/count"
+                },
+                "hardening": {
+                  "$ref": "#/$defs/count"
+                },
+                "integrity": {
+                  "$ref": "#/$defs/count"
+                },
+                "behavior": {
+                  "$ref": "#/$defs/count"
+                },
+                "exposure": {
+                  "$ref": "#/$defs/count"
+                },
+                "license": {
+                  "$ref": "#/$defs/count"
+                },
+                "coverage": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "by_confidence": {
+              "type": "object",
+              "description": "finding.confidence (null counts as unknown)",
+              "required": [
+                "high",
+                "medium",
+                "low",
+                "unknown"
+              ],
+              "properties": {
+                "high": {
+                  "$ref": "#/$defs/count"
+                },
+                "medium": {
+                  "$ref": "#/$defs/count"
+                },
+                "low": {
+                  "$ref": "#/$defs/count"
+                },
+                "unknown": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "reachable_actionable": {
+              "$ref": "#/$defs/count"
+            },
+            "violating_policy": {
+              "$ref": "#/$defs/count"
+            }
+          }
+        },
+        "inventory": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "total",
+            "by_state",
+            "by_status",
+            "by_policy",
+            "by_type",
+            "violating_policy"
+          ],
+          "properties": {
+            "total": {
+              "$ref": "#/$defs/count"
+            },
+            "by_state": {
+              "type": "object",
+              "description": "inventory.state",
+              "required": [
+                "affected",
+                "infected",
+                "clean",
+                "partial",
+                "not_assessed",
+                "filtered",
+                "present"
+              ],
+              "properties": {
+                "affected": {
+                  "$ref": "#/$defs/count"
+                },
+                "infected": {
+                  "$ref": "#/$defs/count"
+                },
+                "clean": {
+                  "$ref": "#/$defs/count"
+                },
+                "partial": {
+                  "$ref": "#/$defs/count"
+                },
+                "not_assessed": {
+                  "$ref": "#/$defs/count"
+                },
+                "filtered": {
+                  "$ref": "#/$defs/count"
+                },
+                "present": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "by_status": {
+              "type": "object",
+              "description": "inventory.status, merged aliases; every other status follows",
+              "required": [
+                "vulnerable",
+                "infected",
+                "not_queried",
+                "safe"
+              ],
+              "properties": {
+                "vulnerable": {
+                  "$ref": "#/$defs/count"
+                },
+                "infected": {
+                  "$ref": "#/$defs/count"
+                },
+                "not_queried": {
+                  "$ref": "#/$defs/count"
+                },
+                "safe": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "by_policy": {
+              "type": "object",
+              "description": "violate_policy true / false / null",
+              "required": [
+                "violates_policy",
+                "policy_safe",
+                "not_evaluated"
+              ],
+              "properties": {
+                "violates_policy": {
+                  "$ref": "#/$defs/count"
+                },
+                "policy_safe": {
+                  "$ref": "#/$defs/count"
+                },
+                "not_evaluated": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "by_type": {
+              "type": "object",
+              "description": "inventory.type",
+              "required": [],
+              "properties": {},
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "violating_policy": {
+              "$ref": "#/$defs/count"
+            }
+          }
+        },
+        "source": {
+          "description": "the module's own statistics, as it wrote them"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

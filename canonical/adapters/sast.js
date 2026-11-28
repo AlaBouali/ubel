@@ -5,9 +5,12 @@
 // rule_id:    static engine  → the finding's own rule_id (e.g. "sqli-js")
 //             LLM engine     → a rule derived from the vulnerability class   ("llm.<class-slug>")
 //             malware        → a rule derived from the malware class         ("mal.<class-slug>")
-// finding_id: sha256(chunk_id + rule_id [+ fingerprint for secrets])  — the only family that has one.
+// finding_id: sha256(rule_id, chunk id without its "#partN" suffix [, the snippet with its whitespace collapsed, for a secret]). A chunk is a
+//             function, so the id survives lines moving around it; a long function split into parts keeps its id when the split moves.
+//             Two findings of one rule in one function are told apart by their order (common.js normalizeReport numbers them); two secrets are
+//             told apart by what was found.
 // type:       malware → "mal"; hardcoded secrets → "secret"; every other SAST finding → "vuln"
-// component:  id = chunk id (relative path); name = "<file name>: (<class>.)<function>".
+// component:  id = chunk id (relative path); name = "<file name>: (<class>.)<function>". Each chunk is under its file (inventory `file`).
 import path from 'node:path';
 import { arr, first, mkFinding, observe, mkInventory, makeRel, sha, slug, uniq, TYPES } from '../common.js';
 
@@ -20,6 +23,8 @@ export function llmRuleId(vulnClass, malware) {
   return `${malware ? 'mal' : 'llm'}.${slug(vulnClass || 'unclassified')}`;
 }
 
+const chunkBase = (cid) => String(cid).replace(/#part\d+$/, '');
+
 function chunkParts(r, R) {
   const file = R.rel(r.file || '');
   const idRaw = String(r.id ?? '');
@@ -31,6 +36,12 @@ function chunkParts(r, R) {
   const fn = r.name || (base.split(':').pop() ?? '');
   const label = `${path.basename(file || abs) || file}: ${r.class ? `${r.class}.` : ''}${fn}${part ? ` (part ${part[1]})` : ''}`;
   return { cid, label, file };
+}
+
+// Some chunks were not analysed in full (cut by the chunk cap, partial model output, files too large): findings may be missing.
+function partialScan(m) {
+  const cov = m.scan_options || {};
+  return !!(cov.chunks_dropped_by_cap || cov.chunks_partial_output || arr(cov.files_skipped_too_large).length);
 }
 
 function gate(failOn, malware) {
@@ -56,7 +67,7 @@ export function translate(p, opts, H) {
     const { cid, label, file } = chunkParts(r, R);
     const fl = arr(r.findings).filter((x) => x && !x._parse_error);
     if (file) {
-      if (!files.has(file)) files.set(file, { type: 'file', name: file, path: file, language: r.language ?? null, chunks: 0, findings: 0 });
+      if (!files.has(file)) files.set(file, { type: 'file', name: file, path: file, language: r.language ?? null, chunks: 0, findings: 0, statuses: [], violates: false });
       const e = files.get(file); e.chunks++; e.findings += fl.length;
     }
     for (const f of fl) {
@@ -64,11 +75,11 @@ export function translate(p, opts, H) {
       const ruleId = f.rule_id || llmRuleId(f.vuln_class || f.vuln_name, malware);
       // malware findings are always "mal" (a "credential theft" class is malicious code, not a hardcoded secret)
       const isSecret = !malware && /secret|credential/i.test(`${f.vuln_class || ''} ${ruleId}`);
-      // secrets also hash a fingerprint (the original has none: derive it from line + snippet, never storing the secret)
-      const fp = f.code_snippet;
+      // a secret is also told apart by what was found (the original has no fingerprint: the snippet, whitespace collapsed, stands in; it is hashed)
+      const fp = isSecret ? String(f.fingerprint ?? f.code_snippet ?? '').replace(/\s+/g, ' ').trim() : '';
 
       out.findings.push(mkFinding({
-        finding_id: sha(ruleId, fp),
+        finding_id: sha(ruleId, chunkBase(cid), fp),
         rule_id: ruleId,
         title: first(f.vuln_name, f.vuln_class, ruleId),
         component_id: cid,
@@ -82,12 +93,21 @@ export function translate(p, opts, H) {
       }));
     }
     const status = r.error ? 'error' : (fl.length ? (fl.some((x) => x.is_valid === false) && fl.every((x) => x.is_valid === false) ? 'dismissed' : 'vulnerable') : 'clean');
+    const vp = fl.length ? fl.some((x) => violates(x)) : (r.error ? null : false);   // a chunk that could not be analysed was not evaluated
+    if (file) { const e = files.get(file); e.statuses.push(status); e.violates = e.violates || vp; }
     out.inventory.push(mkInventory({
       component_id: cid, component_name: label, status,
-      violate_policy: fl.length ? fl.some((x) => violates(x)) : false,
+      violate_policy: vp,
       type: 'code',
+      parent_component_id: file || null,
       details: R.deep({ ...r, id: cid, file }),
     }));
+  }
+  // the files the chunks belong to (also the `file` scopes below)
+  // a file is as bad as its worst chunk: vulnerable when one is, partly assessed when one could not be analysed, clean otherwise
+  for (const e of files.values()) {
+    const status = e.statuses.includes('vulnerable') ? 'vulnerable' : e.statuses.includes('error') ? 'partially_assessed' : 'clean';
+    out.inventory.push(mkInventory({ component_id: e.path, component_name: e.path, status, violate_policy: e.violates, type: 'file', details: { path: e.path, language: e.language, chunks: e.chunks, findings: e.findings } }));
   }
 
   // Code the engine could not analyse (observations, appended last so the findings above keep their positions): a clean list over
@@ -102,12 +122,11 @@ export function translate(p, opts, H) {
     }));
   }
 
-  out.scopes.push({ type: 'filesystem', name: '.', path: '.', include_folders: m.scan_options?.include_folders ?? null, skip_folders: m.scan_options?.skip_folders ?? null, languages: m.scan_options?.languages ?? null });
-  out.scopes.push(...files.values());
+  out.scopes.push({ type: 'filesystem', name: '.', status: partialScan(m) ? 'partial' : 'scanned', path: '.', include_folders: m.scan_options?.include_folders ?? null, skip_folders: m.scan_options?.skip_folders ?? null, languages: m.scan_options?.languages ?? null });
+  out.scopes.push(...[...files.values()].map(({ statuses: _s, violates: _v, ...e }) => ({ ...e, status: 'scanned' })));
 
   const langs = uniq(arr(p.results).map((r) => r.language));
-  const cov = m.scan_options || {};
-  const partial = !!(cov.chunks_dropped_by_cap || cov.chunks_partial_output || arr(cov.files_skipped_too_large).length);
+  const partial = partialScan(m);
   const meta = H.buildMetadata({
     payload: p, opts, os_meta: m.osMetadata, git: m.gitMetadata,
     runtime: { arch: m.arch, node_version: m.runtime_version },
@@ -119,7 +138,7 @@ export function translate(p, opts, H) {
   });
   return {
     metadata: meta,
-    policy: { flags: m.scan_options ?? {}, engine: { provider: m.provider ?? null, model: m.model ?? null }, gate: { fail_on: m.scan_options?.fail_on ?? 'any' } },
+    policy: { gate: { fail_on: m.scan_options?.fail_on ?? 'any' }, flags: m.scan_options ?? {}, engine: { provider: m.provider ?? null, model: m.model ?? null } },
     ...out,
     stats_extra: { source: m.scan_stats ?? null },
     diffs: p.diffs ?? null,

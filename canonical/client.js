@@ -170,7 +170,7 @@
     Array.prototype.forEach.call($('modal-body').querySelectorAll('[data-f]'), function (b) { b.onclick = function () { findingModal(+b.getAttribute('data-f')); }; });
   }
   function scopeModal(i) {
-    var s = SC[i];
+    var s = Object.assign({}, SC[i].details || {}, SC[i]); delete s.details;
     openModal('<div class="mb-2">' + chip(s.type) + '</div><h3 class="text-xl font-semibold mb-5">' + esc(s.name || s.type) + '</h3>' + kv(Object.keys(s).filter(function (k) { return k !== 'type' && k !== 'name'; }).map(function (k) { return [pretty(k), s[k]]; })));
   }
 
@@ -288,7 +288,8 @@
     var by = {}; SC.forEach(function (s, i) { (by[s.type] = by[s.type] || []).push([i, s]); });
     $('main').innerHTML = Object.keys(by).map(function (t) {
       return '<h3 class="text-xs uppercase text-neutral-500 mt-6 mb-2">' + esc(pretty(t)) + ' (' + by[t].length + ')</h3>' + table(['Name', 'Status', 'Details'], by[t].slice(0, 500).map(function (r) {
-        var s = r[1]; return '<tr class="row" data-i="' + r[0] + '"><td class="px-4 py-3 mono text-xs">' + esc(s.name) + '</td><td class="px-4 py-3 text-xs">' + esc(s.status || '') + '</td><td class="px-4 py-3 text-xs text-neutral-500">' + esc(Object.keys(s).filter(function (k) { return k !== 'type' && k !== 'name' && k !== 'status' && typeof s[k] !== 'object' && s[k] != null; }).slice(0, 4).map(function (k) { return k + '=' + s[k]; }).join(' · ')) + '</td></tr>';
+        var s = Object.assign({}, r[1].details || {}, r[1]); delete s.details;   // a scope keeps its own fields under details; files written before that have them on the scope
+        return '<tr class="row" data-i="' + r[0] + '"><td class="px-4 py-3 mono text-xs">' + esc(s.name) + '</td><td class="px-4 py-3 text-xs">' + esc(s.status || '') + '</td><td class="px-4 py-3 text-xs text-neutral-500">' + esc(Object.keys(s).filter(function (k) { return k !== 'type' && k !== 'name' && k !== 'status' && k !== 'scope_id' && typeof s[k] !== 'object' && s[k] != null; }).slice(0, 4).map(function (k) { return k + '=' + s[k]; }).join(' · ')) + '</td></tr>';
       }));
     }).join('');
     Array.prototype.forEach.call($('main').querySelectorAll('tr.row'), function (tr) { tr.onclick = function () { scopeModal(+tr.getAttribute('data-i')); }; });

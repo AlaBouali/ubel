@@ -3,8 +3,13 @@
 // Original keys used: profile, target, scan_options, coverage, stats, compliance_summary, compliance_posture,
 // checks[], findings[] {scope, area, check, severity, title, resource, description, remediation, compliance}, diffs, executive_summary.
 // `checks` (every evaluated baseline check, pass/fail/n-a/not-assessed) goes under policy.checks; `coverage` under stats.coverage.
+//
+// finding_id   failed check   sha256(check, component): the component is the offending resource (k8s: "<namespace>/<kind>/<name>"), or the audited
+//                             host / cluster when the check names no resource
+//              passed / not-assessed check   sha256("check", check, host / cluster) (common.js checkObservations)
+// Every resource is an inventory entry under the audited host (vm) or cluster (k8s), and so is a finding with no resource: it is about the subject.
 import { getLinux } from '../../sca/os_metadata.js';
-import { arr, first, mkFinding, mkInventory, makeRel, applyFindingStatus, dedupeInventory, failOnPredicate, checkObservations, TYPES } from '../common.js';
+import { arr, first, mkFinding, mkInventory, makeRel, applyFindingStatus, dedupeInventory, failOnPredicate, checkObservations, sha, TYPES } from '../common.js';
 
 export const family = 'posture';
 
@@ -26,17 +31,20 @@ export function translate(p, opts, H) {
   const R = makeRel(root);
   const violates = failOnPredicate(opts.fail_on);
   const out = { findings: [], inventory: [], scopes: [] };
+  // The audited host (vm) or cluster / manifest set (k8s): what a check with no resource is about, and what every resource belongs to.
+  const subject = isK8s ? (t.subject ?? 'cluster') : (t.hostname ?? 'vm');
+  const subjectType = isK8s ? 'kubernetes_cluster' : 'host';
 
   for (const f of arr(p.findings)) {
-    const res = f.resource == null ? null : R.rel(f.resource);
+    const res = f.resource == null || f.resource === '' ? null : R.rel(f.resource);
     const cid = res == null ? null : (isK8s && f.scope ? `${f.scope}/${res}` : res);
-    const kind = isK8s ? 'kubernetes_resource' : (typeof res === 'string' && res.startsWith('/') ? 'filesystem' : 'host_object');
+    const kind = res == null ? subjectType : (isK8s ? 'kubernetes_resource' : (typeof res === 'string' && res.startsWith('/') ? 'filesystem' : 'host_object'));
     out.findings.push(mkFinding({
-      finding_id: f.check + (cid ? `-${cid}` : ''),
+      finding_id: sha(f.check, cid ?? subject),
       rule_id: f.check,
       title: f.title,
-      component_id: cid,
-      component_name: res,
+      component_id: cid ?? subject,
+      component_name: res ?? subject,
       component_type: kind,
       severity: f.severity,
       confidence: "high",
@@ -45,11 +53,10 @@ export function translate(p, opts, H) {
       details: R.deep(f),
     }));
     if (cid) {
-      out.inventory.push(mkInventory({ component_id: cid, component_name: res, status: 'unknown', type: kind, details: { resource: res, scope: f.scope || null, area: f.area || null, kind: isK8s ? (res.match(K8S_KIND)?.[1] ?? null) : null } }));
+      out.inventory.push(mkInventory({ component_id: cid, component_name: res, status: 'unknown', type: kind, parent_component_id: subject, details: { resource: res, scope: f.scope || null, area: f.area || null, kind: isK8s ? (res.match(K8S_KIND)?.[1] ?? null) : null } }));
     }
   }
   // Passed / not-assessed checks (observations, appended after the findings so those keep their positions).
-  const subject = isK8s ? (t.subject ?? 'cluster') : (t.hostname ?? 'vm');
   out.findings.push(...checkObservations(p.checks, { passType: isK8s ? TYPES.MISCONFIG : TYPES.HARDENING, component_id: subject, component_name: subject, component_type: isK8s ? 'kubernetes_cluster' : 'host', resource: subject }));
   // The artifact a passed / not-assessed check is about: the audited host (vm) or the audited cluster / manifest set (k8s). Findings of a failed
   // check point at the offending resource instead; these observations have no resource, so they point at the subject, which is listed here.
@@ -63,12 +70,12 @@ export function translate(p, opts, H) {
   applyFindingStatus(out.inventory, out.findings, { vulnerable: 'non_compliant', clean: 'compliant' });
 
   if (isK8s) {
-    for (const f of arr(t.paths)) out.scopes.push({ type: 'manifest', name: R.rel(f), path: R.rel(f) });
-    for (const ns of arr(t.scopes_scanned)) out.scopes.push({ type: 'kubernetes_namespace', name: ns, findings: out.findings.filter((x) => x.details?.scope === ns).length });
-    if (t.source && t.source !== 'manifests') out.scopes.push({ type: 'kubernetes_cluster', name: t.subject ?? null, source: t.source });
+    for (const f of arr(t.paths)) out.scopes.push({ type: 'manifest', name: R.rel(f), status: 'scanned', path: R.rel(f) });
+    for (const ns of arr(t.scopes_scanned)) out.scopes.push({ type: 'kubernetes_namespace', name: ns, status: 'scanned', findings: out.findings.filter((x) => x.details?.scope === ns).length });
+    if (t.source && t.source !== 'manifests') out.scopes.push({ type: 'kubernetes_cluster', name: subject, status: p.coverage?.status ?? 'scanned', source: t.source });
   } else {
-    out.scopes.push({ type: 'filesystem', name: R.rel(t.root ?? '/'), path: R.rel(t.root ?? '/'), mode: t.mode ?? null });
-    out.scopes.push({ type: 'host', name: t.hostname ?? null, os: t.os ?? null, kernel: t.kernel ?? null, virtualization: t.virtualization ?? null, container: !!t.container });
+    out.scopes.push({ type: 'filesystem', name: R.rel(t.root ?? '/'), status: 'scanned', path: R.rel(t.root ?? '/'), mode: t.mode ?? null });
+    out.scopes.push({ type: 'host', name: subject, status: p.coverage?.status ?? 'scanned', os: t.os ?? null, kernel: t.kernel ?? null, virtualization: t.virtualization ?? null, container: !!t.container });
   }
 
   const meta = H.buildMetadata({
@@ -82,8 +89,9 @@ export function translate(p, opts, H) {
   });
   return {
     metadata: meta,
-    policy: { profile: p.profile ?? null, flags: p.scan_options ?? {}, gate: opts.fail_on != null ? { fail_on: opts.fail_on } : null, checks: p.checks ?? [] },
+    policy: { gate: opts.fail_on != null ? { fail_on: opts.fail_on } : null, flags: p.scan_options ?? {}, profile: p.profile ?? null, checks: p.checks ?? [] },
     ...out,
+    root: { component_id: subject, component_name: subject, type: subjectType },
     stats_extra: { source: p.stats ?? null, coverage: p.coverage ?? null, compliance_posture: p.compliance_posture ?? null },
     diffs: p.diffs ?? null,
     compliance_summary: p.compliance_summary ?? null,
