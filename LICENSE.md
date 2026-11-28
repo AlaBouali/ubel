@@ -13,6 +13,12 @@ conditions:
 
 2. **Restrictions on Downstream Report Ingestion and Aggregation.**
 
+**Definition of Canonical Reports and UBEL Outputs**
+
+For purposes of this Section, "UBEL Outputs" includes all data and reports generated, emitted, or made available by the Software, whether in machine-readable, human-readable, or other formats.
+
+This expressly includes the UBEL Canonical Report Schema, including schema version 0.1.0 and its subsequent versions, as well as JSON and HTML reports, findings, observations, inventory entries, scopes, metadata, policy decisions, statistics, diffs, threat intelligence, compliance summaries, executive summaries, module-specific details, and any transformed, extracted, derived, or reformatted representation of such information.
+
 2. 1. **UBEL Outputs.** For the purposes of this license, "UBEL Outputs" means any reports, data, records, or other results generated or produced by the Software, including but not limited to canonical reports, JSON or HTML reports, findings, observations, inventories, SBOMs, security assessments, evidence, statistics, and associated metadata.
 
 2. 2. **Prohibited Vulnerability Aggregation Platforms.** You may not, directly or indirectly, import, upload, submit, transmit, synchronize, forward, ingest, or otherwise make UBEL Outputs available to any third-party or internally operated software, platform, or service whose primary or material purpose is to aggregate, centralize, normalize, correlate, deduplicate, consolidate, manage, track, triage, or report security findings or vulnerability results originating from multiple security scanners, assessment tools, or other security products.
