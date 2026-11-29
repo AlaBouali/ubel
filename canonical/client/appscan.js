@@ -160,6 +160,10 @@ function diffLists(d) {
 function renderDiffs() {
   const section = document.getElementById('section-diffs');
   const d = reportData.diffs;
+  if (UBEL_DIFFS.hasCanonical()) {
+    // the finding-level comparison covers every finding of the Findings tab: it stands on its own when the module's own comparison is missing
+    if (!d || !d.enabled || !d.previous || !d.counts) { section.innerHTML = UBEL_DIFFS.standaloneHtml(); return; }
+  }
   if (!d || !d.enabled || !d.previous || !d.counts) {
     section.innerHTML = '<div class="flex flex-col md:flex-row gap-2 justify-between items-start md:items-center"><h2 class="text-xl font-bold">Diffs</h2></div><div class="glass rounded-xl p-6 text-sm text-neutral-400">No previous report found for this asset, so there is nothing to compare against.</div>';
     return;

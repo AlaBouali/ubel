@@ -219,7 +219,7 @@ async function writeReports(spec, reporter, meta, args, sameTarget) {
   } catch (e) {
     console.warn(`[${spec.cli}] HTML report failed: ${e.message}`);
   }
-  entries.push(...await writeCanonical({ payload, tag, cli: spec.cli, cwd: workingDir, latestDir, fail_on: args.failOn, atomicWrite: atomicWriteFile }));
+  entries.push(...await writeCanonical({ payload, tag, cli: spec.cli, cwd: workingDir, latestDir, fail_on: args.failOn, atomicWrite: atomicWriteFile, previous: prev }));
   atomicWriteFile(zipPath, buildZip(entries));
   updateLatestReportZip(zipPath, tag);
   console.log(`\n[${spec.cli}] Timestamped bundle : ${zipPath}`);

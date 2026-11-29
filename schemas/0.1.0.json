@@ -48,7 +48,7 @@
         "object",
         "null"
       ],
-      "description": "The module's own comparison with its previous run; its shape differs per family (treat as details). Compare finding_id between reports for a uniform view."
+      "description": "The module's own comparison with its previous run; its shape differs per family (treat as details). `diffs.canonical` is the uniform one: every finding of the report (observations and false positives included) compared with the previous report by finding_id, as { basis, previous, counts, new[], existing[], fixed[] }; new + existing is the number of findings in the report."
     },
     "threat_intel": {
       "type": [

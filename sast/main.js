@@ -420,7 +420,7 @@ async function writeAnalyzeReports(results, opts) {
     console.warn(`[ubel-sast] SARIF report failed: ${e.message}`);
   }
 
-  bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-sast', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile }));
+  bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-sast', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: loadPreviousSastReport(zipPath, tag) }));
   atomicWriteFile(zipPath, buildZip(bundleEntries));
   updateLatestReportZip(zipPath, tag);
 
@@ -536,7 +536,7 @@ async function writeMalwareReports(results, opts) {
     console.warn(`[ubel-malware] SARIF report failed: ${e.message}`);
   }
 
-  bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-mal', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile }));
+  bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-mal', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: loadPreviousSastReport(zipPath, tag) }));
   atomicWriteFile(zipPath, buildZip(bundleEntries));
   updateLatestReportZip(zipPath, tag);
 

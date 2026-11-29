@@ -52,14 +52,15 @@ export async function writeReports({ tag, tool, meta, scan, identity, workingDir
   const base = { schema: 'ubel-mcp/2', tool, ...meta, report_id: generateReportId(tag, asset.asset_id), asset_id: asset.asset_id, asset_name: asset.asset_name, asset_type: asset.asset_type, machine_id: asset.machine_id };
   const build = diffs => buildPayload({ meta: base, target, apps, findings: scan.findings, dependencies: [], dependencySummary: null, notes: scan.notes, diffs });
   let payload = build(null);
-  payload = build(diffReports(loadPreviousReport(zipPath, tag, jsonName, r => reportIdentity(r) === reportIdentity(payload)), payload));
+  const previous = loadPreviousReport(zipPath, tag, jsonName, r => reportIdentity(r) === reportIdentity(payload));
+  payload = build(diffReports(previous, payload));
   const json = JSON.stringify(payload, null, 2);
   const html = await buildHtml(payload);
   const latestJson = path.join(latestDir, reportFileName('latest', tag, 'json'));
   const latestHtml = path.join(latestDir, reportFileName('latest', tag, 'html'));
   atomicWriteFile(latestJson, json);
   atomicWriteFile(latestHtml, html);
-  const canonical = await writeCanonical({ payload, tag, cli: tool, cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, log: quiet ? () => {} : console.log });
+  const canonical = await writeCanonical({ payload, tag, cli: tool, cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, log: quiet ? () => {} : console.log, previous });
   atomicWriteFile(zipPath, buildZip([{ name: jsonName, data: json }, { name: htmlName, data: html }, ...canonical]));
   updateLatestReportZip(zipPath, tag);
   if (!quiet) {

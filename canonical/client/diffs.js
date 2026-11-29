@@ -6,8 +6,10 @@
  * level with New / Existing / Fixed counts. A count opens a modal holding a small table (Title, Type) with a search box and
  * pagination. The per-framework compliance diffs are NOT handled here: they stay in each family's own code, unchanged.
  *
- * The helper also reconciles the comparison with the report itself: for every level it shows how many valid findings the report holds
- * (CANON.findings without observations and false positives), so New + Existing (+ Not compared) always adds up to the report's own count.
+ * When the canonical report carries CANON.diffs.canonical (canonical/index.js findingDiffs: every finding of the Findings tab compared with the
+ * previous report by finding_id, observations and false positives included) the cards are drawn from THAT and the family's own lists are ignored,
+ * so New + Existing is exactly the number of findings in the report, per level and in total. Without it (a report written before, or a first
+ * scan) the family's own lists are drawn as before, reconciled with the report's valid findings (without observations and false positives).
  *
  * Self-contained on purpose (own escaping, own click handling, no dependency on a family's helpers), loaded before the family bundle. */
 (function () {
@@ -50,22 +52,38 @@
     LISTS.forEach(function (l) {
       ((lists && lists[l[0]]) || []).forEach(function (e) {
         if (!e) return;
-        out[sevKey(e.severity)][l[0]].push({ title: String(e.title == null || e.title === '' ? 'Untitled' : e.title), type: String(e.type == null || e.type === '' ? '—' : e.type) });
+        out[sevKey(e.severity)][l[0]].push({ title: String(e.title == null || e.title === '' ? 'Untitled' : e.title), type: String(e.type == null || e.type === '' ? '—' : e.type), where: e.where == null ? '' : String(e.where) });
       });
     });
     return out;
   }
 
+  // ── the finding-level comparison written by the scanner: CANON.diffs.canonical = { new: [], existing: [], fixed: [] } over every finding ──
+  function canonicalDiff() {
+    if (typeof CANON === 'undefined' || !CANON || !CANON.diffs) return null;
+    var c = CANON.diffs.canonical;
+    return c && Array.isArray(c['new']) && Array.isArray(c.existing) && Array.isArray(c.fixed) ? c : null;
+  }
+
+  function isInfection(type) { return type === 'infection' || type === 'sc_infection'; }
+
+  function canonicalLists(c) {
+    var conv = function (e) { return { title: e.title || e.rule_id || e.finding_id, type: e.type || '—', severity: isInfection(e.type) ? 'infection' : e.severity, where: e.affected_component_name || '' }; };
+    return { 'new': c['new'].map(conv), existing: c.existing.map(conv), fixed: c.fixed.map(conv) };
+  }
+
   // The findings the report itself holds, by level, as the comparison counts them: an observation (passed check, coverage gap, licence,
   // exposure, behaviour …) is not a finding the modules compare, and a finding dismissed as a false positive is not a finding at all.
   // null when the canonical report is not available (the helper then draws the plain severity view).
-  function reportCounts(withObservations) {
+  function reportCounts(withObservations, everything) {
     if (typeof CANON === 'undefined' || !CANON || !Array.isArray(CANON.findings)) return null;
     var c = { by: {}, total: 0, observations: 0, falsePositives: 0 };
     CANON.findings.forEach(function (f) {
       if (!f) return;
-      if (f.details && f.details.observation === true && !withObservations) { c.observations++; return; }
-      if (f.status === 'false positive') { c.falsePositives++; return; }
+      if (!everything) {
+        if (f.details && f.details.observation === true && !withObservations) { c.observations++; return; }
+        if (f.status === 'false positive') { c.falsePositives++; return; }
+      }
       var k = (f.type === 'infection' || f.type === 'sc_infection') ? 'infection' : sevKey(f.severity);
       c.by[k] = (c.by[k] || 0) + 1;
       c.total++;
@@ -105,9 +123,11 @@
   // The "By severity" block: one card per level, each with three count buttons.
   function sectionHtml(lists, opts) {
     opts = opts || {};
+    var canon = canonicalDiff();
+    if (canon) { lists = canonicalLists(canon); opts = { hint: 'Every finding of the Findings tab (observations included) compared with the previous report by finding ID, split by severity level. Select a count to list them.' }; }
     var buckets = bucketize(lists);
     state.lists = buckets;
-    var rep = reportCounts(opts.observationsCompared === true);
+    var rep = reportCounts(opts.observationsCompared === true, !!canon);
     var levels = LEVELS.slice();
     EXTRA_LEVELS.forEach(function (x) {
       var b = buckets[x[0]];
@@ -142,10 +162,10 @@
       '<div class="space-y-3">' +
         '<div class="flex items-center gap-3 pr-8">' + badge(sev) + '<h3 class="text-lg font-bold">' + esc(listLabel) + ' findings</h3></div>' +
         '<p class="text-xs text-neutral-500" data-sd-count></p>' +
-        '<input type="search" data-sd-search autocomplete="off" placeholder="Search title or type…" aria-label="Search findings" ' +
+        '<input type="search" data-sd-search autocomplete="off" placeholder="Search title, affected or type…" aria-label="Search findings" ' +
           'class="w-full bg-neutral-900 border border-neutral-800 focus:border-neutral-500 outline-none rounded-lg px-3 py-2 text-xs text-neutral-200 placeholder-neutral-600">' +
         '<div class="overflow-x-auto"><table class="w-full text-left text-xs"><thead class="text-neutral-500 uppercase text-[10px] tracking-widest"><tr>' +
-          '<th class="pb-2 pr-4 font-bold">Title</th><th class="pb-2 font-bold whitespace-nowrap">Type</th></tr></thead>' +
+          '<th class="pb-2 pr-4 font-bold">Title</th><th class="pb-2 pr-4 font-bold">Affected</th><th class="pb-2 font-bold whitespace-nowrap">Type</th></tr></thead>' +
           '<tbody class="divide-y divide-neutral-800" data-sd-rows></tbody></table></div>' +
         '<div class="flex items-center justify-between gap-3 pt-1 text-[11px] text-neutral-500" data-sd-pager></div>' +
       '</div>';
@@ -167,8 +187,9 @@
 
     rowsEl.innerHTML = slice.length ? slice.map(function (e) {
       return '<tr><td class="py-2 pr-4 font-medium text-neutral-200 break-words">' + esc(e.title) + '</td>' +
+        '<td class="py-2 pr-4 text-neutral-500 mono break-all">' + esc(e.where) + '</td>' +
         '<td class="py-2 text-neutral-400 mono whitespace-nowrap">' + esc(e.type) + '</td></tr>';
-    }).join('') : '<tr><td colspan="2" class="py-6 text-center text-neutral-500 italic">No matches.</td></tr>';
+    }).join('') : '<tr><td colspan="3" class="py-6 text-center text-neutral-500 italic">No matches.</td></tr>';
 
     body.querySelector('[data-sd-count]').textContent = m.q
       ? m.filtered.length + ' of ' + m.items.length + ' item(s)'
@@ -192,7 +213,7 @@
     m.q = q;
     var terms = q.toLowerCase().split(/\s+/).filter(Boolean);
     m.filtered = terms.length ? m.items.filter(function (e) {
-      var hay = (e.title + ' ' + e.type).toLowerCase();
+      var hay = (e.title + ' ' + e.type + ' ' + e.where).toLowerCase();
       return terms.every(function (t) { return hay.indexOf(t) !== -1; });
     }) : m.items;
     m.page = 0;
@@ -219,5 +240,16 @@
   }
   bind();
 
-  window.UBEL_DIFFS = { sectionHtml: sectionHtml, sevKey: sevKey };
+  // The whole Diffs page from the finding-level comparison alone, for a family whose own diff block is missing or unusable (a scan type the module
+  // does not compare itself, or a comparison it could not build). null when the scanner wrote no finding-level comparison.
+  function standaloneHtml() {
+    var c = canonicalDiff();
+    if (!c) return null;
+    var p = c.previous || (CANON.diffs && CANON.diffs.previous) || {};
+    return '<div class="flex flex-col md:flex-row gap-2 justify-between items-start md:items-center"><h2 class="text-xl font-bold">Diffs</h2>' +
+      '<p class="text-xs text-neutral-500 mono">vs previous report ' + esc(p.report_id || p.bundle || 'previous report') + (p.generated_at ? ' (' + esc(p.generated_at) + ')' : '') + '</p></div>' +
+      '<div class="pt-4">' + sectionHtml(null, {}) + '</div>';
+  }
+
+  window.UBEL_DIFFS = { sectionHtml: sectionHtml, standaloneHtml: standaloneHtml, hasCanonical: function () { return !!canonicalDiff(); }, sevKey: sevKey };
 })();

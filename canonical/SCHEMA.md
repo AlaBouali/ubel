@@ -16,7 +16,7 @@ JSON. `canonical/index.js toCanonical()` runs each family's adapter and then `co
 | `inventory` | array | see **Inventory entry** |
 | `scopes` | array | see **Scope** |
 | `stats` | object | `findings` / `inventory` counts (`counts.js`), `source` (the module's own stats), family blocks |
-| `diffs` | object \| null | the module's own comparison with its previous run (format differs per family: treat it as details) |
+| `diffs` | object \| null | the module's own comparison with its previous run (format differs per family: treat it as details), plus `diffs.canonical` (below) whenever a previous report exists |
 | `threat_intel` | object \| null | KEV / EPSS feed status; null for scanners without advisories |
 | `compliance_summary`, `executive_summary` | object \| null | family-specific |
 
@@ -83,7 +83,7 @@ is a string or null (`scanned`, `partial`, `skipped`, `error`, the module's own 
 
 These are kept as each module writes them, and their shape differs per family. Show them; don't build cross-family logic on them:
 
-* `diffs`: the module's own comparison with its previous run. For a uniform view, compare `finding_id`s (below).
+* `diffs`: the module's own comparison with its previous run, plus `diffs.canonical`: the uniform one (below).
 * `compliance_summary`, `executive_summary`.
 * `stats.source`, and the optional `stats` blocks: `coverage`, `compliance_posture` (vm / k8s / runtime), `runtime_summary`,
   `findings_summary` (SCA), `notes` (app scans). `stats.findings` and `stats.inventory` are uniform.
@@ -96,3 +96,10 @@ These are kept as each module writes them, and their shape differs per family. S
 
 Key triage state on `finding_id`. Between two reports of the same asset (`metadata.scan_info.asset_id`): ids in both = still open, only
 in the newer = new, only in the older = fixed. The same works for `component_id` and `scope_id`.
+
+`diffs.canonical` is that comparison, written by the scanner for every scan type, over **every** finding of the report (observations and false
+positives included, whatever the severity): `{ basis: "finding_id", previous: { report_id, generated_at, bundle }, counts, new: [], existing: [], fixed: [] }`.
+`new` + `existing` is always exactly `findings.length` (the Findings tab's count), and `counts.by_severity[<level>]` holds `{ new, existing, fixed }`
+for each level (`infection` for `sc_infection` findings), so a dashboard can read the numbers without walking the lists. Each entry is
+`{ finding_id, rule_id, title, severity, type, status, observation, affected_component_name }`; `fixed` entries come from the previous report.
+It is absent when there is no previous report of the same asset. The Diffs tab draws its severity cards from it.

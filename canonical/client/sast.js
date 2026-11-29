@@ -776,6 +776,7 @@ function renderDiffs() {
   if (!sec) return;
   var d = reportData.diffs;
   if (!d || !d.enabled) { sec.innerHTML = ''; return; }
+  if (UBEL_DIFFS.hasCanonical() && (d.error || !d.previous || !d.counts)) { sec.innerHTML = UBEL_DIFFS.standaloneHtml(); return; }
 
   var html = '<div class="flex flex-col md:flex-row gap-2 justify-between items-start md:items-center"><h2 class="text-xl font-bold">Diffs</h2>';
   if (d.previous) {

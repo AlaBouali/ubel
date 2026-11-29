@@ -203,7 +203,7 @@ async function writeReports(meta, scan, notes, args) {
   const latestHtml = path.join(latestDir, reportFileName('latest', TAG, 'html'));
   atomicWriteFile(latestJson, json);
   atomicWriteFile(latestHtml, html);
-  const canonical = await writeCanonical({ payload, tag: TAG, cli: 'ubel-package', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile });
+  const canonical = await writeCanonical({ payload, tag: TAG, cli: 'ubel-package', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous });
   atomicWriteFile(zipPath, buildZip([{ name: jsonName, data: json }, { name: htmlName, data: html }, ...canonical]));
   updateLatestReportZip(zipPath, TAG);
   if (!args.quiet) {

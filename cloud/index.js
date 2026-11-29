@@ -247,6 +247,7 @@ async function writeCloudReports(reporter, meta, opts) {
 
   // Built once so the JSON report and the HTML report's embedded data are
   // the exact same object — never a separately-shaped, stripped-down JSON.
+  const previousReport = loadPreviousReport(zipPath, tag, reportFileName('report', tag, 'json'));
   const reportPayload = buildReportPayload(reporter, {
     ...meta,
     report_id:    generateReportId(tag, asset.asset_id),
@@ -255,7 +256,7 @@ async function writeCloudReports(reporter, meta, opts) {
     asset_type:   asset.asset_type,
     machine_id:   asset.machine_id,
     // Previous report of this asset (null on the first run): feeds the "Diffs" tab.
-    previous_report: loadPreviousReport(zipPath, tag, reportFileName('report', tag, 'json')),
+    previous_report: previousReport,
   });
 
   const jsonPayload = JSON.stringify(reportPayload, null, 2);
@@ -272,7 +273,7 @@ async function writeCloudReports(reporter, meta, opts) {
     console.warn(`[ubel-cloud] HTML report failed: ${e.message}`);
   }
 
-  bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: 'ubel-cloud', cwd: workingDir, latestDir, fail_on: opts.failOn, atomicWrite: atomicWriteFile }));
+  bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: 'ubel-cloud', cwd: workingDir, latestDir, fail_on: opts.failOn, atomicWrite: atomicWriteFile, previous: previousReport }));
   atomicWriteFile(zipPath, buildZip(bundleEntries));
   updateLatestReportZip(zipPath, tag);
 

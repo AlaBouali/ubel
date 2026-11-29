@@ -481,14 +481,15 @@ async function writeReports(meta, scan, notes, args) {
   };
   const build = diffs => buildPayload({ meta: base, target: scan.target, apps: scan.apps, findings: scan.findings, dependencies: scan.dependencies, dependencySummary: scan.dependencySummary, notes, diffs });
   let payload = build(null);
-  payload = build(diffReports(loadPreviousReport(zipPath, TAG, jsonName, r => reportIdentity(r) === reportIdentity(payload)), payload));
+  const previous = loadPreviousReport(zipPath, TAG, jsonName, r => reportIdentity(r) === reportIdentity(payload));
+  payload = build(diffReports(previous, payload));
   const json = JSON.stringify(payload, null, 2);
   const html = await buildHtml(payload);
   const latestJson = path.join(latestDir, reportFileName('latest', TAG, 'json'));
   const latestHtml = path.join(latestDir, reportFileName('latest', TAG, 'html'));
   atomicWriteFile(latestJson, json);
   atomicWriteFile(latestHtml, html);
-  const canonical = await writeCanonical({ payload, tag: TAG, cli: 'ubel-binary', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile });
+  const canonical = await writeCanonical({ payload, tag: TAG, cli: 'ubel-binary', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous });
   atomicWriteFile(zipPath, buildZip([{ name: jsonName, data: json }, { name: htmlName, data: html }, ...canonical]));
   updateLatestReportZip(zipPath, TAG);
   console.log(`\n[ubel-binary] JSON report : ${latestJson}`);

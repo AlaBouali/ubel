@@ -41,6 +41,8 @@ export function detectFamily(p) {
  * @param {string} [opts.fail_on]  --fail-on of the run, for modules whose payload does not record it (cloud, vm, k8s)
  * @param {Map} [opts.sequences]   component id (purl) → dependency sequences, for SCA payloads whose inventory no longer carries them
  * @param {string} [opts.family]   force an adapter instead of auto-detecting
+ * @param {{file?:string, report:object}} [opts.previous]  the previous report of the same asset, as the module's loadPreviousReport() returns it.
+ *        When given, `diffs.canonical` compares EVERY finding of this report (observations and false positives included) with it by finding_id.
  */
 export function toCanonical(payload, opts = {}) {
   const family = opts.family || detectFamily(payload);
@@ -73,7 +75,73 @@ export function toCanonical(payload, opts = {}) {
     executive_summary: t.executive_summary == null ? null : R.deep(t.executive_summary),
     scopes: t.scopes,
   };
+  if (opts.previous) canon.diffs = withFindingDiffs(canon.diffs, opts.previous, canon, opts);
   return canon;
+}
+
+const isCanonicalReport = (p) => isObj(p) && typeof p.schema === 'string' && Array.isArray(p.findings) && Array.isArray(p.inventory) && isObj(p.metadata);
+
+// One row of a finding diff: enough for a dashboard to list, search and link the finding (finding_id is the key it triages on).
+const diffEntry = (f) => ({
+  finding_id: f.finding_id,
+  rule_id: f.rule_id ?? null,
+  title: f.title ?? null,
+  severity: f.severity ?? 'unknown',
+  type: f.type ?? null,
+  status: f.status ?? null,
+  observation: !!(f.observation || (f.details && f.details.observation === true)),
+  affected_component_name: f.affected_component_name ?? null,
+});
+
+const SEV_KEYS = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
+const sevOf = (e) => (e.type === 'sc_infection' || e.type === 'infection') ? 'infection' : (SEV_KEYS.includes(e.severity) ? e.severity : (e.severity === 'none' || e.severity === 'informational') ? 'info' : e.severity === 'moderate' ? 'medium' : 'unknown');
+
+/**
+ * Compares two lists of canonical findings by finding_id (SCHEMA.md, "Following a finding across scans"): in both = existing, only in the newer =
+ * new, only in the older = fixed. Nothing is left out (no observation, no false positive, no severity), so new + existing is always exactly the
+ * number of findings in `after`, which is the number the Findings tab shows.
+ */
+export function findingDiffs(before, after) {
+  const B = (Array.isArray(before) ? before : []).filter(Boolean), A = (Array.isArray(after) ? after : []).filter(Boolean);
+  const inBefore = new Set(B.map((f) => f.finding_id)), inAfter = new Set(A.map((f) => f.finding_id));
+  const out = { new: [], existing: [], fixed: [] };
+  for (const f of A) (inBefore.has(f.finding_id) ? out.existing : out.new).push(diffEntry(f));
+  for (const f of B) if (!inAfter.has(f.finding_id)) out.fixed.push(diffEntry(f));
+  const by_severity = {};
+  const obs = { new: 0, existing: 0, fixed: 0 };
+  for (const k of ['new', 'existing', 'fixed']) {
+    for (const e of out[k]) {
+      const s = sevOf(e);
+      (by_severity[s] = by_severity[s] || { new: 0, existing: 0, fixed: 0 })[k]++;
+      if (e.observation) obs[k]++;
+    }
+  }
+  for (const s of SEV_KEYS) by_severity[s] = by_severity[s] || { new: 0, existing: 0, fixed: 0 };
+  return {
+    basis: 'finding_id',
+    counts: { total: A.length, new: out.new.length, existing: out.existing.length, fixed: out.fixed.length, observations: obs, by_severity },
+    ...out,
+  };
+}
+
+/** `diffs` with `diffs.canonical` added: the finding-level comparison with the previous report. The module's own diff block (compliance, scopes …) is kept as it is. */
+function withFindingDiffs(own, previous, canon, opts) {
+  try {
+    const rep = isObj(previous) ? previous.report : null;
+    if (!isObj(rep)) return own;
+    const prev = isCanonicalReport(rep) ? rep : toCanonical(rep, { cwd: opts.cwd, cli: opts.cli, live: opts.live, fail_on: opts.fail_on, called_via: opts.called_via });
+    const psi = prev.metadata?.scan_info || {};
+    const base = isObj(own) ? own : {};
+    return {
+      ...base,
+      enabled: true,
+      previous: base.previous || { report_id: psi.report_id ?? null, generated_at: psi.generated_at ?? null, bundle: previous.file ?? null },
+      canonical: { ...findingDiffs(prev.findings, canon.findings), previous: { report_id: psi.report_id ?? null, generated_at: psi.generated_at ?? null, bundle: previous.file ?? null } },
+    };
+  } catch (e) {
+    console.warn(`[canonical] finding diff failed: ${e.message}`);
+    return own;
+  }
 }
 
 /**
@@ -100,10 +168,10 @@ export function canonicalFileName(base) { return String(base).replace(/\.json$/,
  * Translate + render + write latest.<tag>.{json,html}; returns the bundle entries to add to the history zip.
  * Never throws: a canonical failure must not fail the scan (same contract as the other report blocks).
  */
-export async function writeCanonical({ payload, tag, cli, cwd, latestDir, fail_on, atomicWrite, withHtml = true, log = console.log, sequences }) {
+export async function writeCanonical({ payload, tag, cli, cwd, latestDir, fail_on, atomicWrite, withHtml = true, log = console.log, sequences, previous }) {
   const entries = [];
   try {
-    const canon = toCanonical(payload, { cwd, cli, live: true, fail_on, sequences });
+    const canon = toCanonical(payload, { cwd, cli, live: true, fail_on, sequences, previous });
     const json = JSON.stringify(canon);
     const write = atomicWrite || ((f, d) => fs.writeFileSync(f, d));
     const jp = path.join(latestDir, `latest.${tag}.json`);

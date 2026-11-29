@@ -604,6 +604,8 @@ function renderDiffs() {
   const sec = document.getElementById('section-diffs');
   const d = reportData.diffs;
   if (!sec || !d || !d.enabled) return;
+  // the finding-level comparison covers every finding of the Findings tab: it stands on its own when the module's own comparison is missing or failed
+  if (UBEL_DIFFS.hasCanonical() && (d.error || !d.previous || !d.counts)) { sec.innerHTML = UBEL_DIFFS.standaloneHtml(); return; }
 
   let html = '<div class="flex flex-col md:flex-row gap-2 justify-between items-start md:items-center"><h2 class="text-xl font-bold">Diffs</h2>';
   if (d.previous) {
