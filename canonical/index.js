@@ -76,6 +76,24 @@ export function toCanonical(payload, opts = {}) {
   return canon;
 }
 
+/**
+ * The Findings tab holds findings AND observations (behaviour, exposure, coverage …); the module's own diff compares only the findings. This compares the
+ * observations of the previous report with this one (same finding_id = the same thing observed), so the Diffs tab can cover everything the Findings tab lists.
+ * @returns {{new:object[], unchanged:object[], removed:object[]}|null}
+ */
+export function observationDiffs(previousPayload, payload, opts = {}) {
+  try {
+    const obs = (p) => toCanonical(p, opts).findings.filter((f) => f.details && f.details.observation === true)
+      .map((f) => ({ finding_id: f.finding_id, rule: f.rule_id, title: f.title, severity: f.severity, type: f.type }));
+    const before = new Map(obs(previousPayload).map((e) => [e.finding_id, e])), after = new Map(obs(payload).map((e) => [e.finding_id, e]));
+    return {
+      new: [...after].filter(([k]) => !before.has(k)).map(([, e]) => e),
+      unchanged: [...after].filter(([k]) => before.has(k)).map(([, e]) => e),
+      removed: [...before].filter(([k]) => !after.has(k)).map(([, e]) => e),
+    };
+  } catch { return null; }
+}
+
 export function canonicalFileName(base) { return String(base).replace(/\.json$/, '') + '.json'; }
 
 /**

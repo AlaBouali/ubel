@@ -59,12 +59,12 @@
   // The findings the report itself holds, by level, as the comparison counts them: an observation (passed check, coverage gap, licence,
   // exposure, behaviour …) is not a finding the modules compare, and a finding dismissed as a false positive is not a finding at all.
   // null when the canonical report is not available (the helper then draws the plain severity view).
-  function reportCounts() {
+  function reportCounts(withObservations) {
     if (typeof CANON === 'undefined' || !CANON || !Array.isArray(CANON.findings)) return null;
     var c = { by: {}, total: 0, observations: 0, falsePositives: 0 };
     CANON.findings.forEach(function (f) {
       if (!f) return;
-      if (f.details && f.details.observation === true) { c.observations++; return; }
+      if (f.details && f.details.observation === true && !withObservations) { c.observations++; return; }
       if (f.status === 'false positive') { c.falsePositives++; return; }
       var k = (f.type === 'infection' || f.type === 'sc_infection') ? 'infection' : sevKey(f.severity);
       c.by[k] = (c.by[k] || 0) + 1;
@@ -107,7 +107,7 @@
     opts = opts || {};
     var buckets = bucketize(lists);
     state.lists = buckets;
-    var rep = reportCounts();
+    var rep = reportCounts(opts.observationsCompared === true);
     var levels = LEVELS.slice();
     EXTRA_LEVELS.forEach(function (x) {
       var b = buckets[x[0]];

@@ -142,7 +142,7 @@ function openComplianceModal(fwIdx, controlIdx) {
 }
 
 // The module's diff groups, flattened into the three lists the severity view (client/diffs.js) splits by severity.
-const DIFF_KINDS = [['vulnerabilities', 'Vulnerability'], ['secrets', 'Secret'], ['misconfigs', 'Misconfiguration']];
+const DIFF_KINDS = [['vulnerabilities', 'Vulnerability'], ['secrets', 'Secret'], ['misconfigs', 'Misconfiguration'], ['observations', 'Observation']];
 const DIFF_LIST_MAP = [['new', 'new'], ['unchanged', 'existing'], ['removed', 'fixed']];
 
 function diffLists(d) {
@@ -165,7 +165,7 @@ function renderDiffs() {
     return;
   }
   let html = '<div class="flex flex-col md:flex-row gap-2 justify-between items-start md:items-center"><h2 class="text-xl font-bold">Diffs</h2><p class="text-xs text-neutral-500 mono">vs previous report ' + escH(d.previous.report_id || d.previous_file || 'previous report') + (d.previous.generated_at ? ' (' + escH(d.previous.generated_at) + ')' : '') + '</p></div>';
-  html += '<div class="pt-4">' + UBEL_DIFFS.sectionHtml(diffLists(d), { hint: 'Vulnerabilities, secrets and misconfigurations compared with the previous report, split by severity level. Select a count to list them.' }) + '</div>';
+  html += '<div class="pt-4">' + UBEL_DIFFS.sectionHtml(diffLists(d), { observationsCompared: !!d.observations, hint: (d.observations ? 'Every finding and observation of the Findings tab' : 'Vulnerabilities, secrets and misconfigurations') + ' compared with the previous report, split by severity level. Select a count to list them.' }) + '</div>';
   const compliance = d.compliance && d.compliance.frameworks || [];
   if (compliance.length) {
     html += '<h3 class="text-lg font-bold pt-4">Compliance</h3><p class="text-xs text-neutral-500">Issues mapped to each framework, compared with the previous report.</p><div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">';

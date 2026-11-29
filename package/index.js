@@ -25,7 +25,7 @@ import { loadPreviousReport } from '../cloud/lib/previous_report.js';
 import { buildZip } from '../sca/zip_writer.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../sca/report_naming.js';
 
-import { writeCanonical } from '../canonical/index.js';
+import { writeCanonical, observationDiffs } from '../canonical/index.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 const TAG = 'package';
@@ -186,7 +186,8 @@ async function writeReports(meta, scan, notes, args) {
   };
   const build = diffs => buildPayload({ meta: base, target: scan.target, apps: scan.apps, findings: scan.findings, dependencies: scan.dependencies, dependencySummary: scan.dependencySummary, notes, diffs });
   let payload = build(null);
-  payload = build(diffReports(loadPreviousReport(zipPath, TAG, jsonName, r => reportIdentity(r) === reportIdentity(payload)), payload));
+  const previous = loadPreviousReport(zipPath, TAG, jsonName, r => reportIdentity(r) === reportIdentity(payload));
+  payload = build(diffReports(previous, payload));
   // what the static source analysis (SAST + malware) ran with and what it covered (engines, rules, limits, counts); absent only if it could not run
   if (scan.stats?.sast) {
     const sa = scan.stats.sast;
@@ -194,6 +195,8 @@ async function writeReports(meta, scan, notes, args) {
     if (scan.chunks?.length) payload.chunks = scan.chunks;   // the code chunks both engines scanned (canonical inventory: files and chunks)
     payload.limits = [...(payload.limits || []), `Static source analysis (SAST for vulnerabilities, ${sa.malware?.rules_loaded ?? '?'} malware rules for malicious code) is a deterministic rule engine, not a model: the SAST pass follows data flow inside the package's own code and checks the rules it has (${sa.rules_loaded ?? '?'} built in${sa.custom_rules_loaded ? ` plus ${sa.custom_rules_loaded} of yours` : ''}), the malware pass matches patterns of malicious code. Weaknesses that need semantic review (${(sa.not_statically_decidable || []).slice(0, 4).join('; ') || 'business logic, authorization design'}) are not decided by it, and code in other languages or formats is not read. Findings are leads to verify, not proof of exploitability.`];
   }
+  // the Findings tab lists observations as well; the module's own diff compares findings only, so the observations are compared here
+  if (payload.diffs?.enabled && previous?.report) { const o = observationDiffs(previous.report, payload, { cwd: workingDir, cli: 'ubel-package', live: true }); if (o) payload.diffs.observations = o; }
   const json = JSON.stringify(payload, null, 2);
   const html = await buildHtml(payload);
   const latestJson = path.join(latestDir, reportFileName('latest', TAG, 'json'));

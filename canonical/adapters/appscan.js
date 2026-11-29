@@ -231,6 +231,10 @@ export function translate(p, opts, H) {
   }
 
   // Third-party components: inventory type "dependency"; their advisories are sc_vuln / sc_infection findings titled and keyed exactly like the SCA report's.
+  // The severity of an advisory is the one the module gave its own copy of it (p.vulnerabilities: a pin in a shipped lockfile is Low, an advisory with
+  // no severity is Info …), the one its gate and its diff use, so the findings, the diff and the gate always agree.
+  const moduleSeverity = new Map(arr(p.vulnerabilities).filter((f) => isDepAdvisory(f) && isObj(f.component) && f.component.advisory != null)
+    .map((f) => [`${f.component.name}@${f.component.version ?? ''}\u0000${f.component.advisory}`, f.severity]));
   const seenAdvisory = new Set();
   for (const d of arr(p.dependencies)) {
     const cid = first(d.purl, `${d.name}@${d.version ?? ''}`);
@@ -241,6 +245,8 @@ export function translate(p, opts, H) {
       if (seenAdvisory.has(key)) continue;
       seenAdvisory.add(key);
       const rule = advisoryRule(v.id, d);
+      const modSev = moduleSeverity.get(`${d.name}@${d.version ?? ''}\u0000${v.id}`);
+      const sev = modSev ?? v.severity;
       out.findings.push(mkFinding({
         rule_id: rule,
         finding_id: sha(rule),
@@ -248,11 +254,11 @@ export function translate(p, opts, H) {
         component_id: cid,
         component_name: dname,
         component_type: 'dependency',
-        severity: v.severity,
+        severity: sev,
         confidence: d.confidence ?? 'high',
-        violate_policy: v.is_policy_violation ?? violates(v.severity),
+        violate_policy: modSev != null ? violates(modSev) : (v.is_policy_violation ?? violates(v.severity)),
         type: v.is_infection ? TYPES.SC_INFECTION : TYPES.SC_VULN,
-        details: R.deep(scRecord(v, d, cid)),
+        details: R.deep({ ...scRecord(v, d, cid), severity: sev }),
       }));
     }
   }
