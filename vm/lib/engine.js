@@ -129,6 +129,8 @@ async function runRules(rules, ctx, reporter, opts = {}) {
         remediation: v.remediation || (typeof rule.remediation === 'function' ? rule.remediation(v) : rule.remediation),
         ...(rule.action ? { action: rule.action } : {}),
         ...(v.evidence ? { evidence: v.evidence } : {}),
+        // package advisory (scViolation): the canonical report needs the record to give it its advisory rule, id and dependency component
+        ...(v.vuln ? { vuln: v.vuln, type: v.type } : {}),
       });
     }
     const suppressed = violations.length - shown.length;

@@ -215,6 +215,20 @@ export function mkInventory(o) {
   };
 }
 
+// A package advisory found by vm / runtime / k8s (a finding carrying the SCA `vuln` record): the same rule id, finding id and dependency
+// component the SCA report gives it, so the same advisory on the same package has the same id in every family.
+export function advisoryOf(f) {
+  const v = f && isObj(f.vuln) ? f.vuln : null;
+  if (!v) return null;
+  const rule_id = `${v.id}-${v.ecosystem ?? 'unknown'}-${v.affected_dependency ?? 'unknown'}@${v.affected_dependency_version ?? ''}`;
+  const name = depName(v.affected_dependency, v.ecosystem, v.affected_dependency_version);
+  return {
+    v, rule_id, finding_id: sha(rule_id), name,
+    component_id: first(v.affected_package_id, `${v.affected_dependency ?? 'unknown'}@${v.affected_dependency_version ?? ''}`),
+    type: v.is_infection ? TYPES.SC_INFECTION : TYPES.SC_VULN,
+  };
+}
+
 export const depName = (name, eco, ver) => `${name ?? 'unknown'} (${eco || 'unknown'}) : ${ver ?? 'unknown'}`;
 
 // fail-on threshold ("critical", "high", "N:sev", "none") → predicate on a severity

@@ -9,7 +9,7 @@
 //              passed / not-assessed check   sha256("check", check, host / cluster) (common.js checkObservations)
 // Every resource is an inventory entry under the audited host (vm) or cluster (k8s), and so is a finding with no resource: it is about the subject.
 import { getLinux } from '../../sca/os_metadata.js';
-import { arr, first, mkFinding, mkInventory, makeRel, applyFindingStatus, dedupeInventory, failOnPredicate, checkObservations, sha, TYPES } from '../common.js';
+import { arr, first, mkFinding, mkInventory, makeRel, applyFindingStatus, dedupeInventory, failOnPredicate, checkObservations, advisoryOf, sha, TYPES } from '../common.js';
 
 export const family = 'posture';
 
@@ -36,6 +36,15 @@ export function translate(p, opts, H) {
   const subjectType = isK8s ? 'kubernetes_cluster' : 'host';
 
   for (const f of arr(p.findings)) {
+    const adv = advisoryOf(f);
+    if (adv) {   // package advisory: advisory rule / id and a dependency component, as in the SCA report
+      out.findings.push(mkFinding({
+        finding_id: adv.finding_id, rule_id: adv.rule_id, title: f.title, component_id: adv.component_id, component_name: adv.name, component_type: 'dependency',
+        severity: f.severity, confidence: 'high', violate_policy: violates(f.severity), type: adv.type, details: R.deep(adv.v),
+      }));
+      out.inventory.push(mkInventory({ component_id: adv.component_id, component_name: adv.name, status: 'unknown', type: 'dependency', parent_component_id: subject, details: R.deep({ id: adv.component_id, name: adv.v.affected_dependency, version: adv.v.affected_dependency_version, ecosystem: adv.v.ecosystem }) }));
+      continue;
+    }
     const res = f.resource == null || f.resource === '' ? null : R.rel(f.resource);
     const cid = res == null ? null : (isK8s && f.scope ? `${f.scope}/${res}` : res);
     const kind = res == null ? subjectType : (isK8s ? 'kubernetes_resource' : (typeof res === 'string' && res.startsWith('/') ? 'filesystem' : 'host_object'));

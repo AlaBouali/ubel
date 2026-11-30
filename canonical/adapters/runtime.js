@@ -26,7 +26,7 @@
 //              observations      sha256 of what they are about (scope, program / address + port / container name), never a pid or a count
 // One observation per artifact: one per program (a program with several instances is still one program: the payload keeps no per-instance
 // attributes beyond the pid list, and a pid does not survive to the next scan), one per listening socket, one per container, one per inspection.
-import { arr, isObj, mkFinding, observe, mkInventory, uniq, applyFindingStatus, dedupeInventory, failOnPredicate, checkObservations, listenerRisk, isLoopback, sha, TYPES } from '../common.js';
+import { arr, isObj, mkFinding, observe, mkInventory, uniq, applyFindingStatus, dedupeInventory, failOnPredicate, checkObservations, advisoryOf, listenerRisk, isLoopback, sha, TYPES } from '../common.js';
 
 export const family = 'runtime';
 
@@ -93,6 +93,16 @@ export function translate(p, opts, H) {
   };
   const derived = [];   // what a finding names that the runtime block does not list
   for (const f of arr(p.findings)) {
+    const adv = advisoryOf(f);
+    if (adv) {   // package advisory: advisory rule / id and a dependency component, as in the SCA report (one per scope: host or container)
+      const cid = scopeKey(f.scope) === 'host' ? adv.component_id : `${f.scope}:${adv.component_id}`;
+      out.findings.push(mkFinding({
+        finding_id: scopeKey(f.scope) === 'host' ? adv.finding_id : sha(adv.rule_id, f.scope), rule_id: adv.rule_id, title: f.title, component_id: cid, component_name: adv.name, component_type: 'dependency',
+        severity: f.severity, confidence: 'high', violate_policy: violates(f.severity), type: adv.type, details: adv.v,
+      }));
+      derived.push(mkInventory({ component_id: cid, component_name: adv.name, status: 'unknown', type: 'dependency', parent_component_id: scopeParent(f.scope), details: { id: adv.component_id, name: adv.v.affected_dependency, version: adv.v.affected_dependency_version, ecosystem: adv.v.ecosystem, scope: f.scope ?? null } }));
+      continue;
+    }
     const type = typeOf(f);
     const hit = f.resource ? resolve(f) : null;
     let comp;
