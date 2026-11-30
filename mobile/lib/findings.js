@@ -30,7 +30,8 @@ export class Findings {
    * @param {string} [f.chunk_id]    the code chunk (function / class / module code) the finding is in: an inventory `code` entry of the canonical report
    * @param {string} [f.file]        the source file the finding is in (relative): an inventory `file` entry of the canonical report
    * @param {string} [f.key]         what makes this finding this one (not a line number, which moves); two findings that share rule, app, artifact and key are one
-   * @param {string} [f.unit]        the MCP definition the finding is about, "<kind>:<name>" (tool / resource / prompt / instructions): an inventory entry of the canonical report
+   * @param {string} [f.unit]        the MCP definition the finding is about, "<kind>:<name>" (tool / resource / prompt / instructions) of a live server: a `remote_mpc_tool` of the canonical report
+   * @param {string} [f.param]       the parameter of that tool the finding is about: the report files it on `<server url>:<tool>/<param>`
    */
   add(rule, f) {
     const meta = ruleMeta(rule);
@@ -72,6 +73,7 @@ export class Findings {
       ...(f.chunk_id ? { chunk_id: f.chunk_id } : {}),
       ...(f.file ? { file: f.file } : {}),
       ...(f.unit ? { unit: f.unit } : {}),
+      ...(f.param ? { param: f.param } : {}),
       ...(f.key !== undefined ? { key_id: crypto.createHash('sha256').update(String(f.key)).digest('hex').slice(0, 16) } : {}),   // what tells two findings of one rule at one place apart, hashed: the canonical report's finding_id uses it, never a line number
       ...(f.app ? { app: f.app } : {}),
       fingerprint,

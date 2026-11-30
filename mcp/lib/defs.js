@@ -215,14 +215,14 @@ export function analyzeDefinitions(d, ctx) {
       if (IDENTITY_PARAM.test(pn)) {
         const documented = !!(ps && typeof ps === 'object' && ps.description);
         add('mcp.tool.identity_override_param', {
-          artifact: art, key: `identity:${name}:${pn}`, severity: documented ? 'medium' : 'high',
+          artifact: art, param: pn, key: `identity:${name}:${pn}`, severity: documented ? 'medium' : 'high',
           description: `The parameter "${pn}" of the tool "${snip(name, 60)}" lets the caller name the user to act as. The server has to check that the caller may act for that user; if it trusts the session's identity instead, passing another one reads or changes that user's data.${documented ? '' : ' It has no description in the schema, so it is not shown to the person reviewing the tool.'}`,
           evidence: [`${name}(${pn})${documented ? '' : ' — not described in the schema'}`],
         }, def);
       }
       if (!d.static && SINK_PARAM.test(pn) && ps && (ps.type === 'string' || ps.type === undefined) && !ps.enum && !ps.pattern && !ps.maxLength && !ps.const) {
         add('mcp.tool.unconstrained_sink', {
-          artifact: art, key: `sink:${name}:${pn}`, severity: DANGEROUS_PARAM.test(pn) ? 'medium' : 'low',
+          artifact: art, param: pn, key: `sink:${name}:${pn}`, severity: DANGEROUS_PARAM.test(pn) ? 'medium' : 'low',
           description: `The parameter "${pn}" of the tool "${snip(name, 60)}" is a free-form string named like a command, path, URL or query. Whether it is validated cannot be seen from the schema; it is where injection happens.`,
           evidence: [`${name}(${pn}: string)`],
         }, def);

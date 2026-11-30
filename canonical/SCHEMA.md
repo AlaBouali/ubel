@@ -51,7 +51,7 @@ same package (`sha256("<advisory>-<ecosystem>-<name>@<version>")`) has the same 
 |---|---|---|
 | `component_id` | string | **unique in the report** (an id two types would share becomes `<type>:<id>` for the second) and stable across scans |
 | `component_name` | string | |
-| `type` | string | `dependency`, `application`, `code`, `file`, `url`, `domain`, `ip`, `network_service`, `host`, `container`, `cloud_resource`, `cloud_region`, `cloud_account`, `cloud_provider`, `kubernetes_resource`, `kubernetes_cluster`, `api`, `tool`, `resource`, `prompt`, `mcp_server`, `process`, `artifact`, `scan_target` … |
+| `type` | string | `dependency`, `application`, `code`, `file`, `url`, `domain`, `ip`, `network_service`, `host`, `container`, `cloud_resource`, `cloud_region`, `cloud_account`, `cloud_provider`, `kubernetes_resource`, `kubernetes_cluster`, `api`, `process`, `artifact`, `scan_target` … An MCP report (`scan_family` `mcp`) has exactly three: `remote_mpc_server` (id = the server's URL), `remote_mpc_tool` (id = `<server url>:<tool>` or `<server url>:<tool>/<parameter>`) and `code_mcp_component` (id = the chunk id, as in SAST / malware) |
 | `status` | string | the module's own word, unchanged (`vulnerable`, `misconfigured`, `non_compliant`, `running`, `open` …) |
 | `state` | string | the same words for every family: `affected` · `infected` · `clean` · `partial` · `not_assessed` · `filtered` · `present` (meanings: `counts.js INVENTORY_NORMAL_STATES`) |
 | `violate_policy` | bool \| null | true when a finding about it violates the gate (or the engine says so); false when assessed and nothing violates; null when not evaluated |

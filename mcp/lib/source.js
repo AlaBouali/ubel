@@ -18,8 +18,8 @@
 // classes and the module-level code between them. Every finding is ONE hit (one rule, one place) and points at the chunk it is in (`chunk_id`),
 // the file (`file`, relative to the source), the line, and, when it is in a tool / resource / prompt handler, that definition (`unit`). Nothing is
 // capped or summarised: a hundred hits are a hundred findings. What was read (chunks, definitions, behaviours, files that were not read) is returned
-// for the report (canonical/adapters/mcp.js), where a chunk is a flat `code` component exactly as in ubel-sast: no file entry, no parent, no
-// absolute path; definitions and behaviours are observations on the chunk they are in.
+// for the report (canonical/adapters/mcp.js), where a chunk is a flat `code_mcp_component` exactly as in ubel-sast: no file entry, no parent, no
+// absolute path; definitions, tool issues and behaviours are findings / observations on the chunk they are in.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -164,7 +164,7 @@ function chunkFileOf(abs, rel, text, language, maxBytes) {
  *   analysis and the secrets engine.
  * @returns {{files:number, analysed:number, tools:{name:string,file:string,line:number}[], truncated:boolean, root:string,
  *   code:{files:object[], chunks:object[], units:object[], behaviors:object[], skipped:object[], errors:object[]}}}
- *   code.chunks / code.files / code.units / code.behaviors are what the canonical report files as inventory entries; findings point at them by
+ *   code.chunks are what the canonical report files as inventory entries (`code_mcp_component`); findings, units and behaviours point at them by
  *   `chunk_id` / `file` / `unit`. code.skipped and code.errors are what was NOT read, each one an observation of its own.
  */
 export function analyzeLocalSource(root, o) {

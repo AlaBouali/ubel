@@ -1,12 +1,15 @@
 /* canonical/client/mcp.js — ubel-mcp-client, ubel-mcp-server.
- * MCP is not an app scan, so none of the mobile app modals apply: its inventory is servers, the files that configure them, the code that implements them
- * (flat SAST-style chunks, no files or parents), what they offer the model (tools, resources, prompts), the packages that start them, and the processes and
- * sockets that exist. Every finding sits on one of those; this bundle opens each as a modal of its own, with the findings on it and the
- * entries under it. The compliance and diff renderers (between the "extracted verbatim" markers) are the ones the app scanners' reports use.
+ * MCP is not an app scan, so none of the mobile app modals apply: its inventory has exactly three kinds of component, and every finding sits on one of them:
+ *   remote_mpc_server   a server (id = its URL), with every configuration / launch / endpoint / process finding about it
+ *   remote_mpc_tool     what a live server offers the model (id = "<url>:<tool>" or "<url>:<tool>/<parameter>"; resources, prompts and instructions too)
+ *   code_mcp_component  a chunk of code (id = chunk id, flat SAST-style chunks), tool issues in the code included, and the packages a launcher fetches
+ * This bundle opens each as a modal of its own, with the findings on it and the entries under it. The compliance and diff renderers (between the
+ * "extracted verbatim" markers) are the ones the app scanners' reports use.
  * Requires the CANON constant (the canonical report) and shell.js (cn* helpers). */
 
 // ── data: indexes over the canonical report ──
-const invIndex = new Map(), childrenOf = new Map(), findingsOn = new Map(), unitFindings = new Map(), obsOn = new Map();
+const MCP_SERVER = 'remote_mpc_server', MCP_TOOL = 'remote_mpc_tool', MCP_CODE = 'code_mcp_component';
+const invIndex = new Map(), childrenOf = new Map(), findingsOn = new Map(), obsOn = new Map();
 CANON.inventory.forEach(function (c, i) {
   invIndex.set(c.component_id, i);
   if (c.parent_component_id != null) { if (!childrenOf.has(c.parent_component_id)) childrenOf.set(c.parent_component_id, []); childrenOf.get(c.parent_component_id).push(i); }
@@ -15,8 +18,6 @@ CANON.findings.forEach(function (f, i) {
   const on = f.observation ? obsOn : findingsOn;
   if (!on.has(f.affected_component_id)) on.set(f.affected_component_id, []);
   on.get(f.affected_component_id).push(i);
-  const u = f.details && f.details.unit_component_id;
-  if (u && !f.observation) { if (!unitFindings.has(u)) unitFindings.set(u, []); unitFindings.get(u).push(i); }
 });
 const isAdvisory = function (f) { return f.type === 'sc_vuln' || f.type === 'sc_infection'; };
 // the findings the compliance view counts: every finding that is not an observation, as the module's own detail objects
@@ -143,8 +144,7 @@ function openMobileComplianceDiffModal(fwIdx, list) {
 
 // ── glue: canonical entry → modal ──
 const SEV_COLOR = { critical: '#ef4444', high: '#f87171', medium: '#fb923c', low: '#60a5fa', info: '#a3a3a3' };
-const KIND_LABEL = { mcp_server: 'MCP server', file: 'File', code: 'Code chunk', tool: 'Tool', resource: 'Resource', prompt: 'Prompt', instructions: 'Instructions', config: 'Configuration item',
-  dependency: 'Package', url: 'Endpoint', network_service: 'Listening socket', process: 'Process', api: 'Capability used by the code' };
+const KIND_LABEL = { remote_mpc_server: 'MCP server', remote_mpc_tool: 'MCP tool', code_mcp_component: 'Code component' };
 
 function mcSec(title, inner) { return '<div><h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-3">' + escH(title) + '</h4>' + inner + '</div>'; }
 function mcPara(t) { return '<p class="text-sm text-neutral-300 leading-relaxed whitespace-pre-line">' + escH(t) + '</p>'; }
@@ -170,7 +170,7 @@ function mcFindingRows(idxs) {
 function mcChildRows(idxs) {
   if (!idxs || !idxs.length) return '';
   return '<div class="space-y-1">' + idxs.map(function (i) {
-    const c = CANON.inventory[i], n = c.finding_count + ((unitFindings.get(c.component_id) || []).length);
+    const c = CANON.inventory[i], n = c.finding_count;
     return '<div class="flex items-center justify-between gap-3 py-2 px-2 border-b border-neutral-800 last:border-0 cursor-pointer hover:bg-neutral-800/40 rounded transition-colors" onclick="cnOpenInventory(' + i + ')">'
       + '<div class="flex items-center gap-3 min-w-0">' + cnTypeChip(c.type) + '<span class="text-xs text-white truncate">' + escH(c.component_name) + '</span></div>'
       + '<span class="mono text-[10px] ' + (n ? 'text-red-400' : 'text-neutral-500') + ' shrink-0">' + (n ? n + ' finding' + (n === 1 ? '' : 's') : escH(c.state || c.status || '')) + '</span></div>';
@@ -187,16 +187,20 @@ function openMcpFinding(i) {
   if (f.observation) return false;
   const d = f.details || {};
   const comp = CANON.inventory[invIndex.get(f.affected_component_id)] || {};
-  const app = d.app != null ? CANON.inventory.find(function (c) { return c.type === 'mcp_server' && (c.details || {}).id === d.app; }) : null;
+  // the server the finding is about: the one the component is, the one a tool is under, or the one whose record (details.app) the finding came from
+  const parentOf = comp.parent_component_id != null ? CANON.inventory[invIndex.get(comp.parent_component_id)] : null;
+  const app = comp.type === MCP_SERVER ? comp
+    : comp.type === MCP_TOOL ? (parentOf && parentOf.type === MCP_TOOL && parentOf.parent_component_id != null ? CANON.inventory[invIndex.get(parentOf.parent_component_id)] : parentOf)
+    : (d.app != null ? CANON.inventory.find(function (c) { return c.type === MCP_SERVER && (c.details || {}).id === d.app; }) : null);
   const ev = Array.isArray(d.evidence) ? d.evidence : [];
   const fw = d.compliance && d.compliance.frameworks ? d.compliance.frameworks : [];
   const where = [
     ['Server', app ? mcInvLink(app.component_id) : null],
     ['Component', mcInvLink(f.affected_component_id, f.affected_component_name)],
     d.file ? ['File', escH(d.file)] : null,
-    d.chunk_id && comp.type === 'code' ? ['Chunk', mcInvLink(f.affected_component_id, d.chunk_id)] : null,
+    d.chunk_id && comp.type === MCP_CODE ? ['Chunk', mcInvLink(f.affected_component_id, d.chunk_id)] : null,
     d.line ? ['Line', escH(d.line)] : null,
-    d.unit_component_id ? ['Definition', mcInvLink(d.unit_component_id, d.unit)] : (d.unit ? ['Definition', escH(d.unit)] : null),
+    d.unit ? ['Definition', escH(d.unit)] : null,
   ].filter(Boolean);
   openModal('<div class="space-y-6"><div><div class="flex flex-wrap items-center gap-3 mb-2">' + cnSevBadge(f.severity) + cnTypeChip(f.type) + cnStatusCell(f)
     + (f.violate_policy ? '<span class="text-red-400 text-xs font-semibold">POLICY VIOLATION</span>' : '') + (f.confidence ? '<span class="text-[10px] uppercase text-neutral-500">confidence: ' + escH(f.confidence) + '</span>' : '') + '</div>'
@@ -234,23 +238,22 @@ function mcNested(c, keys) {
 function openMcpInventory(i) {
   const c = CANON.inventory[i];
   const d = c.details || {};
-  const own = findingsOn.get(c.component_id) || [], inUnit = unitFindings.get(c.component_id) || [], seen = obsOn.get(c.component_id) || [];
+  const own = findingsOn.get(c.component_id) || [], seen = obsOn.get(c.component_id) || [];
   const kids = childrenOf.get(c.component_id) || [];
   const byType = {};
   kids.forEach(function (k) { const t = CANON.inventory[k].type; (byType[t] = byType[t] || []).push(k); });
   const parent = c.parent_component_id != null ? invIndex.get(c.parent_component_id) : undefined;
   const desc = d.description ? mcSec('Description', mcPara(d.description)) : '';
-  const lines = c.type === 'code' ? mcFacts([['File', d.file], ['Kind', d.type], ['Class', d.class], ['Name', d.name], ['Lines', d.startLine != null ? d.startLine + '–' + d.endLine : null], ['Language', d.language]]) : '';
+  const lines = c.type === MCP_CODE ? mcFacts([['File', d.file], ['Kind', d.type], ['Class', d.class], ['Name', d.name], ['Lines', d.startLine != null ? d.startLine + '–' + d.endLine : null], ['Language', d.language]]) : '';
   openModal('<div class="space-y-6"><div><div class="flex flex-wrap items-center gap-3 mb-2"><span class="text-[10px] uppercase font-bold text-neutral-300 border border-current px-2 py-0.5 rounded">' + escH(KIND_LABEL[c.type] || c.type) + '</span>'
     + cnPolicyCell(c.violate_policy) + '<span class="text-[10px] uppercase text-neutral-500">' + escH(c.status || '') + '</span></div>'
     + '<h2 class="text-xl font-bold pr-8 break-all">' + escH(c.component_name) + '</h2><p class="mono text-[11px] text-neutral-500 break-all">' + escH(c.component_id) + '</p></div>'
     + (parent !== undefined ? mcSec('Inside', mcBox(mcInvLink(c.parent_component_id))) : '')
     + desc + lines
-    + (c.type === 'code' ? '' : mcDetailsFacts(c))
+    + (c.type === MCP_CODE ? '' : mcDetailsFacts(c))
     + mcNested(c, ['launch', 'remote', 'server_info', 'source', 'definitions', 'params', 'annotations', 'capabilities', 'listening', 'cmdline'])
     + (own.length ? mcSec('Findings (' + own.length + ')', mcFindingRows(own)) : '')
-    + (inUnit.length ? mcSec('Findings in this definition (' + inUnit.length + ')', mcFindingRows(inUnit)) : '')
-    + (!own.length && !inUnit.length ? mcSec('Findings', '<p class="text-xs text-neutral-500 italic">None.</p>') : '')
+    + (!own.length ? mcSec('Findings', '<p class="text-xs text-neutral-500 italic">None.</p>') : '')
     + Object.keys(byType).map(function (t) { return mcSec((KIND_LABEL[t] || t) + 's (' + byType[t].length + ')', mcChildRows(byType[t])); }).join('')
     + (seen.length ? mcSec('Observations (' + seen.length + ')', mcFindingRows(seen)) : '')
     + '</div>');

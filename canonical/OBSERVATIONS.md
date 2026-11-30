@@ -13,12 +13,13 @@ was seen on it. SAST, SCA and cloud reports are not affected.
 
 | Module | Observation (one finding each) | `rule_id` | Affected artifact (inventory `type`) | `finding_id` derives from |
 |---|---|---|---|---|
-| mobile · binary · package · mcp | an API / function the code references, per origin (app code, library …) | `behavior.<category>` | the API, per app and category (`api`) | app, category, origin, API |
+| mobile · binary · package | an API / function the code references, per origin (app code, library …) | `behavior.<category>` | the API, per app and category (`api`) | app, category, origin, API |
 | | a remote host the files name | `exposure.remote_host` | the host (`domain` / `ip`), shared by every app that names it | app, host |
-| | a capability of an MCP tool, live or read from source (one finding for a tool with none); the family is `mcp`, not `appscan` | `behavior.mcp.tool.<capability>` / `behavior.mcp.tool` | the tool (`tool`) | app, tool, capability |
-| | an MCP server process seen running | `behavior.mcp.process` | the process (`process`) | app, command line (not the pid) |
-| | a socket such a process listens on | `exposure.listener.<port>` | the socket (`network_service`) | app, address, port |
-| | a part of the artifact that could not be read | `coverage.gap` | the app, when the report has exactly one | app, text of the gap |
+| mcp | a capability of a tool of a LIVE server (one finding for a tool with none); the family is `mcp`, not `appscan` | `behavior.mcp.tool.<capability>` / `behavior.mcp.tool` | the tool (`remote_mpc_tool`, id `<server url>:<tool>`) | app, tool, capability |
+| | a capability of a tool read from SOURCE, a resource / prompt the code registers, an API the code references, a file that was not read | `behavior.mcp.tool.<capability>`, `behavior.mcp.<kind>`, `behavior.<category>`, `coverage.*` | the chunk of code it is in (`code_mcp_component`, id = chunk id) | app, chunk, tool / API |
+| | an MCP server process seen running | `behavior.mcp.process` | the server (`remote_mpc_server`; the pid is in `details`) | app, command line (not the pid) |
+| | a socket such a process listens on | `exposure.listener.<port>` | the server (`remote_mpc_server`; the address is in `details`) | app, address, port |
+| | a part of the artifact that could not be read | `coverage.gap` | the server, when the report has exactly one; otherwise it stays in `policy.analysis.gaps` | server, text of the gap |
 | | the module cut a list off (more than it lists) | `coverage.behavior_apis`, `coverage.remote_hosts` | the app | app (, category, origin) |
 | runtime | a program running | `behavior.process` | the program (`application`; `<scope>:<label>` in a container) | scope, program |
 | | a listening socket | `exposure.listener.<port>` | the socket (`network_service`; in a container its id starts with the scope) | address, port, scope |
@@ -52,7 +53,7 @@ see ./SCHEMA.md for the contract every report follows.
   Before, every host with port 80 open shared one `finding_id`.
 * ubel-vm / ubel-k8s / ubel-runtime: passed and not-assessed checks point at the host or cluster, which is now in the inventory (it was
   missing for runtime, and the k8s checks had no component at all).
-* New inventory types: `api`, `tool`, `process`, `container_engine`, `kubernetes_cluster`; `network_service` also for MCP and EASM; `host`
+* New inventory types: `api`, `process`, `container_engine`, `kubernetes_cluster`; `network_service` also for EASM; `host`
   also for runtime. Reports show them in `stats.inventory.by_type`.
 
 ## Not changed on purpose
