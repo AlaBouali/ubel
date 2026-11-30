@@ -4,7 +4,8 @@
 //   import { toCanonical, writeCanonical } from './canonical/index.js';
 //   const canon = toCanonical(originalPayload, { cwd, cli: 'ubel-vm', live: true, fail_on });
 //
-// The original payload is never modified and the original JSON/HTML keep being written as before.
+// The original payload is never modified. It is an in-memory intermediate only: the canonical JSON and HTML are the only report files
+// a scanner writes (latest.<tag>.{json,html} and report.<tag>.{json,html} inside the history zip).
 // Adapters live in ./adapters (one per payload family); see each file's header for the field mapping.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,6 +18,8 @@ import * as appscan from './adapters/appscan.js';
 import * as mcp from './adapters/mcp.js';
 import * as easm from './adapters/easm.js';
 import * as runtime from './adapters/runtime.js';
+import { restore as restoreAppscan } from './adapters/appscan.js';
+import { restore as restoreMcp } from './adapters/mcp.js';
 
 export { SCHEMA_VERSION };
 const ADAPTERS = { sca, sast, cloud, posture, runtime, appscan, mcp, easm };
@@ -80,7 +83,30 @@ export function toCanonical(payload, opts = {}) {
   return canon;
 }
 
-const isCanonicalReport = (p) => isObj(p) && typeof p.schema === 'string' && Array.isArray(p.findings) && Array.isArray(p.inventory) && isObj(p.metadata);
+export const isCanonicalReport = (p) => isObj(p) && typeof p.schema === 'string' && Array.isArray(p.findings) && Array.isArray(p.inventory) && isObj(p.metadata);
+
+/**
+ * A previous report read back from a history zip, as the module's OWN payload shape (what its native diff logic compares against).
+ * Zips hold the canonical report only, so a canonical report is translated back where an adapter can do it (ubel-mobile / binary /
+ * package / mcp-client / mcp-server); a report written before (native payload) is returned as it is; anything else yields null.
+ */
+export function restoreNative(report) {
+  if (!isObj(report)) return null;
+  if (!isCanonicalReport(report)) return report;
+  try {
+    const fam = report.metadata?.scan_info?.scan_family;
+    if (fam === 'mcp') return restoreMcp(report);
+    if (fam === 'appscan') return restoreAppscan(report);
+  } catch { /* fall through: no native baseline */ }
+  return null;
+}
+
+/** `{file, report}` as loaded from a zip, with `report` in the module's own shape (see restoreNative); null when that is not possible. */
+export function nativeBaseline(prev) {
+  if (!prev || !isObj(prev.report)) return null;
+  const report = restoreNative(prev.report);
+  return report ? { ...prev, report } : null;
+}
 
 // One row of a finding diff: enough for a dashboard to list, search and link the finding (finding_id is the key it triages on).
 const diffEntry = (f) => ({
@@ -152,7 +178,7 @@ function withFindingDiffs(own, previous, canon, opts) {
  */
 export function observationDiffs(previousPayload, payload, opts = {}) {
   try {
-    const obs = (p) => toCanonical(p, opts).findings.filter((f) => f.details && f.details.observation === true)
+    const obs = (p) => (isCanonicalReport(p) ? p : toCanonical(p, opts)).findings.filter((f) => f.details && f.details.observation === true)
       .map((f) => ({ finding_id: f.finding_id, rule: f.rule_id, title: f.title, severity: f.severity, type: f.type }));
     const before = new Map(obs(previousPayload).map((e) => [e.finding_id, e])), after = new Map(obs(payload).map((e) => [e.finding_id, e]));
     return {

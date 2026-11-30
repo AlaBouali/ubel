@@ -17,7 +17,7 @@ import { loadPreviousReport } from '../../cloud/lib/previous_report.js';
 import { Reporter, runRules, SEVERITY_RANK } from './engine.js';
 import { generateHtmlReport, buildReportPayload } from './html_report.js';
 
-import { writeCanonical } from '../../canonical/index.js';
+import { writeCanonical, nativeBaseline } from '../../canonical/index.js';
 const VALID_SEVERITIES = new Set(Object.keys(SEVERITY_RANK));
 
 class UsageError extends Error {}
@@ -191,8 +191,6 @@ async function writeReports(spec, reporter, meta, args, sameTarget) {
   const ts = reportTimestamp(new Date());
   const asset = assetFor(tag, path.join(workingDir, '.ubel'));
   const zipPath = historyZipPath(ts, tag, asset.asset_id);
-  const latestJson = path.join(latestDir, reportFileName('latest', tag, 'json'));
-  const latestHtml = path.join(latestDir, reportFileName('latest', tag, 'html'));
 
   // The asset folder can hold reports of several targets (hosts, clusters): only a report of the SAME target is a baseline.
   const prev = loadPreviousReport(zipPath, tag, reportFileName('report', tag, 'json'), (r) => (sameTarget ? sameTarget(r) : true));
@@ -203,22 +201,11 @@ async function writeReports(spec, reporter, meta, args, sameTarget) {
     ...meta,
     report_id: generateReportId(tag, asset.asset_id),
     asset_id: asset.asset_id, asset_name: asset.asset_name, asset_type: asset.asset_type, machine_id: asset.machine_id,
-    previous_report: prev,
+    previous_report: nativeBaseline(prev),
   });
 
+  // The module's own JSON / HTML are not written: the canonical JSON + HTML are the report (latest.<tag>.* and the zip's report.<tag>.*).
   const entries = [];
-  const json = JSON.stringify(payload, null, 2);
-  atomicWriteFile(latestJson, json);
-  entries.push({ name: reportFileName('report', tag, 'json'), data: json });
-  console.log(`\n[${spec.cli}] JSON  report : ${latestJson}`);
-  try {
-    const html = await render(payload);
-    atomicWriteFile(latestHtml, html);
-    entries.push({ name: reportFileName('report', tag, 'html'), data: html });
-    console.log(`[${spec.cli}] HTML  report : ${latestHtml}`);
-  } catch (e) {
-    console.warn(`[${spec.cli}] HTML report failed: ${e.message}`);
-  }
   entries.push(...await writeCanonical({ payload, tag, cli: spec.cli, cwd: workingDir, latestDir, fail_on: args.failOn, atomicWrite: atomicWriteFile, previous: prev }));
   atomicWriteFile(zipPath, buildZip(entries));
   updateLatestReportZip(zipPath, tag);

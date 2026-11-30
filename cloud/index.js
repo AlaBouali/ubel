@@ -15,7 +15,7 @@ import { runAwsChecks } from './checks/aws-checks.js';
 import { runGcpChecks } from './checks/gcp-checks.js';
 import { runAzureChecks } from './checks/azure-checks.js';
 
-import { writeCanonical } from '../canonical/index.js';
+import { writeCanonical, nativeBaseline } from '../canonical/index.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 
@@ -237,8 +237,6 @@ async function writeCloudReports(reporter, meta, opts) {
   const asset   = assetFor('cloud', path.join(workingDir, '.ubel'));
   const zipPath = historyZipPath(ts, tag, asset.asset_id);
 
-  const latestJson = path.join(latestDir, reportFileName('latest', tag, 'json'));
-  const latestHtml = path.join(latestDir, reportFileName('latest', tag, 'html'));
 
   // ── Timestamped bundle ────────────────────────────────────────────────────
   // Same rationale as ubel-sast: json/html bundled into one <timestamp>.cloud.zip
@@ -256,23 +254,10 @@ async function writeCloudReports(reporter, meta, opts) {
     asset_type:   asset.asset_type,
     machine_id:   asset.machine_id,
     // Previous report of this asset (null on the first run): feeds the "Diffs" tab.
-    previous_report: previousReport,
+    previous_report: nativeBaseline(previousReport),
   });
 
-  const jsonPayload = JSON.stringify(reportPayload, null, 2);
-  atomicWriteFile(latestJson, jsonPayload);
-  bundleEntries.push({ name: reportFileName('report', tag, 'json'), data: jsonPayload });
-  console.log(`\n[ubel-cloud] JSON  report : ${latestJson}`);
-
-  try {
-    const htmlReport = await generateHtmlReport(reportPayload);
-    atomicWriteFile(latestHtml, htmlReport);
-    bundleEntries.push({ name: reportFileName('report', tag, 'html'), data: htmlReport });
-    console.log(`[ubel-cloud] HTML  report : ${latestHtml}`);
-  } catch (e) {
-    console.warn(`[ubel-cloud] HTML report failed: ${e.message}`);
-  }
-
+  // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.cloud.* and the zip's report.cloud.*).
   bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: 'ubel-cloud', cwd: workingDir, latestDir, fail_on: opts.failOn, atomicWrite: atomicWriteFile, previous: previousReport }));
   atomicWriteFile(zipPath, buildZip(bundleEntries));
   updateLatestReportZip(zipPath, tag);

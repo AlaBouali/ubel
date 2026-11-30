@@ -68,7 +68,7 @@ const OSV_VULN_BASE  = `${OSV_API_BASE}/v1/vulns`;
 // isn't available at module level — we use Node's built-in synchronously:
 import { time } from "console";
 
-import { writeCanonical } from "../canonical/index.js";
+import { writeCanonical, nativeBaseline } from "../canonical/index.js";
 function safeJsonString(data, maxSizeMb = 100) {
   const json = JSON.stringify(data, null);
   if (json.length > maxSizeMb * 1024 * 1024) {
@@ -5476,7 +5476,7 @@ export class UbelEngineInstance {
       const zipPath = historyZipPath(timestamp, reportTag, asset.asset_id);
       if (this.checkMode === "health") {
         try {
-          finalJson.diffs = buildDiffs(finalJson, loadPreviousReport(zipPath, reportTag));
+          finalJson.diffs = buildDiffs(finalJson, nativeBaseline(loadPreviousReport(zipPath, reportTag)));
         } catch (e) {
           console.warn("[~] Diffs failed:", e.message);
           finalJson.diffs = { enabled: true, previous: null, counts: null, deps: { new: [], unchanged: [], removed: [] }, vulns: { new: [], existing: [], fixed: [] }, secrets: null, compliance: null, error: e.message };
@@ -5487,7 +5487,6 @@ export class UbelEngineInstance {
       // every serialized report (see redact.js). Off by default.
       const redact = redactionEnabled() ? (t) => redactPaths(t, projectRoot) : (t) => t;
 
-      const htmlReport       = redact(await generateHTMLReport(finalJson));
       const jsonReportString = redact(safeJsonString(finalJson, 1000));
 
       if (!is_script) {
@@ -5548,7 +5547,7 @@ export class UbelEngineInstance {
         console.log();
       }
 
-      // ── latest.<tag>.{json,html,cdx.json,sarif.json} ───────────────────────
+      // ── latest.<tag>.{json,html,cdx.json,sarif.json}: json + html are the canonical report (written by writeCanonical below) ───────────────────────
       // Always points to the most recent scan OF THAT TYPE: the tag is
       //   sca            health scan
 //   os_sca         host OS health scan (Windows / Linux)
@@ -5569,8 +5568,6 @@ export class UbelEngineInstance {
       const latestPath      = path.join(latestDir, reportFileName("latest", reportTag, "json"));
       const latestHtmlPath  = path.join(latestDir, reportFileName("latest", reportTag, "html"));
       fs.mkdirSync(latestDir, { recursive: true });
-      atomicWriteFile(latestHtmlPath, htmlReport);
-      atomicWriteFile(latestPath, jsonReportString);
 
       // ── CycloneDX SBOM + SARIF ─────────────────────────────────────────────
       // SBOM: SCA scans only — the health scan ("sca") and firewall check/install runs
@@ -5610,8 +5607,6 @@ export class UbelEngineInstance {
       // Canonical report (schema 0.1.0): translation of the payload above — written beside the other reports, silent on stdout.
       const canonicalEntries = await writeCanonical({ payload: JSON.parse(jsonReportString), tag: reportTag, cli: (this.engine && this.engine !== TOOL_NAME) ? `ubel-${this.engine}` : `ubel-${String(reportTag).replace(/^licenses$/, "license")}`, cwd: projectRoot, latestDir, atomicWrite: atomicWriteFile, log: () => {}, sequences: sequencesByComponent, previous: loadPreviousReport(zipPath, reportTag) });
       atomicWriteFile(zipPath, buildZip([
-        { name: reportFileName("report", reportTag, "json"),       data: jsonReportString },
-        { name: reportFileName("report", reportTag, "html"),       data: htmlReport },
         ...(writeSbom  ? [{ name: reportFileName("report", reportTag, "cdx.json"),   data: sbomString  }] : []),
         ...(writeSarif ? [{ name: reportFileName("report", reportTag, "sarif.json"), data: sarifString }] : []),
         ...canonicalEntries,

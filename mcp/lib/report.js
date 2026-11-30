@@ -15,7 +15,7 @@ import { diffReports, reportIdentity } from '../../mobile/index.js';
 import { loadPreviousReport } from '../../cloud/lib/previous_report.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId } from '../../sca/report_naming.js';
 
-import { writeCanonical } from '../../canonical/index.js';
+import { writeCanonical, restoreNative, nativeBaseline } from '../../canonical/index.js';
 /** Tool-definition hashes of the previous scan, by server key, for rug-pull detection. */
 export function loadBaseline(workingDir, tag) {
   const map = new Map();
@@ -36,7 +36,7 @@ export async function writeReports({ tag, tool, meta, scan, identity, workingDir
   fs.mkdirSync(latestDir, { recursive: true });
   const asset = assetFor(tag, path.join(workingDir, '.ubel'));
   const zipPath = historyZipPath(ts, tag, asset.asset_id);
-  const jsonName = reportFileName('report', tag, 'json'), htmlName = reportFileName('report', tag, 'html');
+  const jsonName = reportFileName('report', tag, 'json');
   const apps = scan.servers.map(s => ({ platform: 'mcp', ...s }));
   const sum = scan.scanned || {};
   const isClient = tool === 'ubel-mcp-client';
@@ -53,20 +53,14 @@ export async function writeReports({ tag, tool, meta, scan, identity, workingDir
   // `packages`: the launcher packages that were analysed, with the code chunks the static engines cut; the canonical report files them as `code_mcp_component`
   const build = diffs => ({ ...buildPayload({ meta: base, target, apps, findings: scan.findings, dependencies: [], dependencySummary: null, notes: scan.notes, diffs }), packages: scan.packages || [] });
   let payload = build(null);
-  const previous = loadPreviousReport(zipPath, tag, jsonName, r => reportIdentity(r) === reportIdentity(payload));
-  payload = build(diffReports(previous, payload));
-  const json = JSON.stringify(payload, null, 2);
-  const html = await buildHtml(payload);
-  const latestJson = path.join(latestDir, reportFileName('latest', tag, 'json'));
-  const latestHtml = path.join(latestDir, reportFileName('latest', tag, 'html'));
-  atomicWriteFile(latestJson, json);
-  atomicWriteFile(latestHtml, html);
+  const previous = loadPreviousReport(zipPath, tag, jsonName, r => { const n = restoreNative(r); return !!n && reportIdentity(n) === reportIdentity(payload); });   // zips hold the canonical report
+  const nativePrev = nativeBaseline(previous);   // the module's own payload shape, for its native diff logic
+  payload = build(diffReports(nativePrev, payload));
+  // The module's own JSON / HTML are not written: the canonical JSON + HTML are the report (latest.<tag>.* and the zip's report.<tag>.*).
   const canonical = await writeCanonical({ payload, tag, cli: tool, cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, log: quiet ? () => {} : console.log, previous });
-  atomicWriteFile(zipPath, buildZip([{ name: jsonName, data: json }, { name: htmlName, data: html }, ...canonical]));
+  atomicWriteFile(zipPath, buildZip(canonical));
   updateLatestReportZip(zipPath, tag);
   if (!quiet) {
-    console.log(`\n[${tool}] JSON report : ${latestJson}`);
-    console.log(`[${tool}] HTML report : ${latestHtml}`);
     console.log(`[${tool}] Bundle      : ${zipPath}`);
   }
   return payload;

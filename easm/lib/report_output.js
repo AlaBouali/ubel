@@ -199,25 +199,14 @@ export async function writeEasmReports(reportPayload, opts, { reportType, cliLab
   // finished payload, so JSON and HTML agree.
   reportPayload.diffs = computeEasmDiffs(reportPayload, zipPath, tag);
 
+
+  // latest.<tag>.{json,html}: written by writeCanonical below (the canonical report)
   const latestJson = path.join(latestDir, reportFileName("latest", tag, "json"));
   const latestHtml = path.join(latestDir, reportFileName("latest", tag, "html"));
 
   const bundleEntries = [];
 
-  const jsonPayload = JSON.stringify(reportPayload, null, 2);
-  atomicWriteFile(latestJson, jsonPayload);
-  bundleEntries.push({ name: reportFileName("report", tag, "json"), data: jsonPayload });
-  console.log(`\n${cliLabel} JSON report : bundled in ${zipPath}`);
-
-  try {
-    const htmlReport = await generateHtmlReport(reportPayload);
-    atomicWriteFile(latestHtml, htmlReport);
-    bundleEntries.push({ name: reportFileName("report", tag, "html"), data: htmlReport });
-    console.log(`${cliLabel} HTML report : bundled in ${zipPath}`);
-  } catch (e) {
-    console.warn(`${cliLabel} HTML report failed: ${e.message}`);
-  }
-
+  // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.<tag>.* and the zip's report.<tag>.*).
   // fail_on: the run's --fail-on (parsed), which the payload does not record: the canonical report evaluates the misconfigurations and secrets against it
   bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: String(cliLabel).replace(/[\[\]\s]/g, ""), cwd: workingDir, latestDir, fail_on: opts?.failOn, atomicWrite: atomicWriteFile, previous: loadPreviousReport(zipPath, tag) }));
   atomicWriteFile(zipPath, buildZip(bundleEntries));

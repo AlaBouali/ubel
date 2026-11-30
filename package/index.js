@@ -25,7 +25,7 @@ import { loadPreviousReport } from '../cloud/lib/previous_report.js';
 import { buildZip } from '../sca/zip_writer.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../sca/report_naming.js';
 
-import { writeCanonical, observationDiffs } from '../canonical/index.js';
+import { writeCanonical, restoreNative, nativeBaseline, observationDiffs } from '../canonical/index.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 const TAG = 'package';
@@ -178,7 +178,7 @@ async function writeReports(meta, scan, notes, args) {
   fs.mkdirSync(latestDir, { recursive: true });
   const asset = assetFor(TAG, path.join(workingDir, '.ubel'));
   const zipPath = historyZipPath(ts, TAG, asset.asset_id);
-  const jsonName = reportFileName('report', TAG, 'json'), htmlName = reportFileName('report', TAG, 'html');
+  const jsonName = reportFileName('report', TAG, 'json');
   const base = {
     schema: 'ubel-package/1', tool: 'ubel-package',
     generated_at: new Date().toISOString(), tool_version: TOOL_VERSION, min_severity: args.minSeverity, hidden_by_filter: meta.hidden, gate: meta.gate,
@@ -186,8 +186,9 @@ async function writeReports(meta, scan, notes, args) {
   };
   const build = diffs => buildPayload({ meta: base, target: scan.target, apps: scan.apps, findings: scan.findings, dependencies: scan.dependencies, dependencySummary: scan.dependencySummary, notes, diffs });
   let payload = build(null);
-  const previous = loadPreviousReport(zipPath, TAG, jsonName, r => reportIdentity(r) === reportIdentity(payload));
-  payload = build(diffReports(previous, payload));
+  const previous = loadPreviousReport(zipPath, TAG, jsonName, r => { const n = restoreNative(r); return !!n && reportIdentity(n) === reportIdentity(payload); });   // zips hold the canonical report
+  const nativePrev = nativeBaseline(previous);   // the module's own payload shape, for its native diff logic
+  payload = build(diffReports(nativePrev, payload));
   // what the static source analysis (SAST + malware) ran with and what it covered (engines, rules, limits, counts); absent only if it could not run
   if (scan.stats?.sast) {
     const sa = scan.stats.sast;
@@ -197,18 +198,11 @@ async function writeReports(meta, scan, notes, args) {
   }
   // the Findings tab lists observations as well; the module's own diff compares findings only, so the observations are compared here
   if (payload.diffs?.enabled && previous?.report) { const o = observationDiffs(previous.report, payload, { cwd: workingDir, cli: 'ubel-package', live: true }); if (o) payload.diffs.observations = o; }
-  const json = JSON.stringify(payload, null, 2);
-  const html = await buildHtml(payload);
-  const latestJson = path.join(latestDir, reportFileName('latest', TAG, 'json'));
-  const latestHtml = path.join(latestDir, reportFileName('latest', TAG, 'html'));
-  atomicWriteFile(latestJson, json);
-  atomicWriteFile(latestHtml, html);
+  // The module's own JSON / HTML are not written: the canonical JSON + HTML are the report (latest.<tag>.* and the zip's report.<tag>.*).
   const canonical = await writeCanonical({ payload, tag: TAG, cli: 'ubel-package', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous });
-  atomicWriteFile(zipPath, buildZip([{ name: jsonName, data: json }, { name: htmlName, data: html }, ...canonical]));
+  atomicWriteFile(zipPath, buildZip(canonical));
   updateLatestReportZip(zipPath, TAG);
   if (!args.quiet) {
-    console.log(`\n[ubel-package] JSON report : ${latestJson}`);
-    console.log(`[ubel-package] HTML report : ${latestHtml}`);
     console.log(`[ubel-package] Bundle      : ${zipPath}`);
   }
   return payload;

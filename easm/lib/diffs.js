@@ -13,6 +13,7 @@
 // gap in the older report is never read as "everything is new / removed".
 
 import { loadPreviousReport } from "../../sca/engine.js";
+import { nativeBaseline } from "../../canonical/index.js";
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
 // --min-severity filters the vulnerability list BEFORE a report is built, so two
@@ -252,7 +253,7 @@ export function buildEasmDiffs(current, previous) {
 /** Loads the previous report next to `zipPath` and builds the diffs; never throws. */
 export function computeEasmDiffs(current, zipPath, tag) {
   try {
-    return buildEasmDiffs(current, loadPreviousReport(zipPath, tag));
+    return buildEasmDiffs(current, nativeBaseline(loadPreviousReport(zipPath, tag)));
   } catch (e) {
     console.warn(`[~] Diffs failed: ${e.message}`);
     return { enabled: true, previous: null, counts: null, compliance: null, error: e.message };

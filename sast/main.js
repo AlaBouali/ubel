@@ -19,7 +19,7 @@ import { TOOL_VERSION }           from '../sca/info.js';
 import { buildZip }               from '../sca/zip_writer.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../sca/report_naming.js';
 import { ensureUbelIgnoreEntries } from '../sca/ignore_files.js';
-import { writeCanonical } from '../canonical/index.js';
+import { writeCanonical, nativeBaseline } from '../canonical/index.js';
 import {
   getComplianceForSastFinding,
   getComplianceForMalwareFinding,
@@ -216,7 +216,7 @@ function buildExecutiveSummarySafe(results, meta, tag) {
 // always an earlier one. Never allowed to fail the scan.
 function buildDiffsSafe(results, meta, zipPath, tag, logTag) {
   try {
-    return buildSastDiffs(results, meta, loadPreviousSastReport(zipPath, tag));
+    return buildSastDiffs(results, meta, nativeBaseline(loadPreviousSastReport(zipPath, tag)));
   } catch (e) {
     console.warn(`[${logTag}] Diffs failed: ${e.message}`);
     return {
@@ -266,8 +266,6 @@ async function writeAnalyzeReports(results, opts) {
   const asset   = assetFor('sast', path.join(workingDir, '.ubel'));
   const zipPath = historyZipPath(ts, tag, asset.asset_id);
 
-  const latestJson  = path.join(latestDir, reportFileName('latest', tag, 'json'));
-  const latestHtml  = path.join(latestDir, reportFileName('latest', tag, 'html'));
   const latestSarif = path.join(latestDir, reportFileName('latest', tag, 'sarif.json'));
 
   const meta = await collectMetadata({ ...opts, workingDir });
@@ -397,19 +395,7 @@ async function writeAnalyzeReports(results, opts) {
       console.log(`\n  … and ${unresolvedFindings.length - 10} more — see ${zipPath}`);
     }
   }
-  atomicWriteFile(latestJson, jsonPayload);
-  bundleEntries.push({ name: reportFileName('report', tag, 'json'), data: jsonPayload });
-  console.log(`\n[ubel-sast] JSON  report : ${latestJson}`);
-
-  try {
-    const htmlReport = await generateSastHTMLReport(results, meta, { executiveSummary, diffs });
-    atomicWriteFile(latestHtml, htmlReport);
-    bundleEntries.push({ name: reportFileName('report', tag, 'html'), data: htmlReport });
-    console.log(`[ubel-sast] HTML  report : ${latestHtml}`);
-  } catch (e) {
-    console.warn(`[ubel-sast] HTML report failed: ${e.message}`);
-  }
-
+  // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.sast.* and the zip's report.sast.*).
   try {
     const sarifBuilder = new SastSarifBuilder(results, meta);
     const sarifPayload = JSON.stringify(sarifBuilder.generate(), null, 2);
@@ -469,8 +455,6 @@ async function writeMalwareReports(results, opts) {
   const asset   = assetFor('malware', path.join(workingDir, '.ubel'));
   const zipPath = historyZipPath(ts, tag, asset.asset_id);
 
-  const latestJson  = path.join(latestDir, reportFileName('latest', tag, 'json'));
-  const latestHtml  = path.join(latestDir, reportFileName('latest', tag, 'html'));
   const latestSarif = path.join(latestDir, reportFileName('latest', tag, 'sarif.json'));
 
   const meta = await collectMetadata({ ...opts, workingDir, scanMode: 'malware' });
@@ -513,19 +497,7 @@ async function writeMalwareReports(results, opts) {
     diffs,
     results,
   }, null, 2);
-  atomicWriteFile(latestJson, jsonPayload);
-  bundleEntries.push({ name: reportFileName('report', tag, 'json'), data: jsonPayload });
-  console.log(`\n[ubel-malware] JSON  report : ${latestJson}`);
-
-  try {
-    const htmlReport = await generateSastHTMLReport(results, meta, { executiveSummary, diffs });
-    atomicWriteFile(latestHtml, htmlReport);
-    bundleEntries.push({ name: reportFileName('report', tag, 'html'), data: htmlReport });
-    console.log(`[ubel-malware] HTML  report : ${latestHtml}`);
-  } catch (e) {
-    console.warn(`[ubel-malware] HTML report failed: ${e.message}`);
-  }
-
+  // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.malware.* and the zip's report.malware.*).
   try {
     const sarifBuilder = new SastSarifBuilder(results, meta);
     const sarifPayload = JSON.stringify(sarifBuilder.generate(), null, 2);

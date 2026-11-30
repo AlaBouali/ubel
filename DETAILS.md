@@ -1758,7 +1758,11 @@ not treated as an afterthought bolted onto the dependency scanner.
   and reachability badges/filters wherever reachability data exists in the
   report (the ten ecosystems above).
 - **JSON** — the canonical, complete report every other format is derived
-  from, including effective-configuration tracing (what policy/thresholds
+  from. The canonical JSON and canonical HTML are the only report files any scanner
+  writes — to `latest.<tag>.{json,html}` and, as `report.<tag>.{json,html}`, into the
+  history zip (plus SBOM / SARIF where a scan type has them); a module's own
+  payload is an in-memory intermediate and is never saved. Diffs live in the
+  canonical JSON / HTML only, not in the SBOM or SARIF. It includes effective-configuration tracing (what policy/thresholds
   were actually in effect for that specific scan run).
 
 ---

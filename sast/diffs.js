@@ -14,6 +14,7 @@ import fs   from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 import { reportFileName } from '../sca/report_naming.js';
+import { isCanonicalReport } from '../canonical/index.js';
 
 // ─── zip reading ─────────────────────────────────────────────────────────────
 
@@ -65,7 +66,7 @@ export function loadPreviousSastReport(zipPath, reportTag) {
       const data = readZipEntry(path.join(dir, n), entry);
       if (data) {
         const report = JSON.parse(data.toString('utf8'));
-        if (report && Array.isArray(report.results)) return { file: n, report };
+        if (report && (Array.isArray(report.results) || isCanonicalReport(report))) return { file: n, report };   // zips hold the canonical report; older ones the module's own
       }
     } catch { /* unreadable bundle: try the next older one */ }
   }
