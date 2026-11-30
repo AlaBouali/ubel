@@ -27,6 +27,10 @@ export class Findings {
    * @param {boolean} [f.confidenceCap] set to false to keep the severity of a low-confidence finding
    * @param {string} [f.app]         package / bundle id the finding belongs to
    * @param {string} [f.finding_type] canonical finding type (canonical/types.js); overrides the rule's own when one rule covers two kinds of thing
+   * @param {string} [f.chunk_id]    the code chunk (function / class / module code) the finding is in: an inventory `code` entry of the canonical report
+   * @param {string} [f.file]        the source file the finding is in (relative): an inventory `file` entry of the canonical report
+   * @param {string} [f.key]         what makes this finding this one (not a line number, which moves); two findings that share rule, app, artifact and key are one
+   * @param {string} [f.unit]        the MCP definition the finding is about, "<kind>:<name>" (tool / resource / prompt / instructions): an inventory entry of the canonical report
    */
   add(rule, f) {
     const meta = ruleMeta(rule);
@@ -66,6 +70,9 @@ export class Findings {
       confidence: f.confidence || 'high',
       origin: f.origin || 'app',
       ...(f.chunk_id ? { chunk_id: f.chunk_id } : {}),
+      ...(f.file ? { file: f.file } : {}),
+      ...(f.unit ? { unit: f.unit } : {}),
+      ...(f.key !== undefined ? { key_id: crypto.createHash('sha256').update(String(f.key)).digest('hex').slice(0, 16) } : {}),   // what tells two findings of one rule at one place apart, hashed: the canonical report's finding_id uses it, never a line number
       ...(f.app ? { app: f.app } : {}),
       fingerprint,
     };

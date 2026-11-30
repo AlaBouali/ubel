@@ -190,6 +190,13 @@ async function pool(items, n, fn) {
   await Promise.all(Array.from({ length: Math.min(n, q.length) }, async () => { while (q.length) await fn(q.shift()); }));
 }
 
+/** Source that was not read is a gap of the scan (each such file is also an observation of its own in the canonical report). */
+function sourceGaps(notes, name, r) {
+  const c = r.code;
+  if (c?.skipped?.length) gap(notes, `${c.skipped.length} source file(s) of ${name} were not read (${[...new Set(c.skipped.map(x => x.reason))].join('; ')}).`);
+  if (c?.errors?.length) gap(notes, `${c.errors.length} step(s) of the source analysis of ${name} failed; the files named in the report's coverage observations were only partly analysed.`);
+}
+
 /** Runs the whole scan and returns everything the report needs; writes nothing. Exported for use as a library. */
 export async function scanMcp(args, { log = () => {} } = {}) {
   const mode = args.mode;
@@ -206,6 +213,7 @@ export async function scanMcp(args, { log = () => {} } = {}) {
   const allPackages = [];
   const analysedRoots = new Set();
   const scanned = { packages: 0, processes: 0 };
+  const packages = [];                                 // every launcher package that was analysed: its chunks, and the servers that start it
   let nonProbeable = 0;
 
   // ── 1. client configurations ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -240,8 +248,9 @@ export async function scanMcp(args, { log = () => {} } = {}) {
         if (root && !analysedRoots.has(root)) {
           analysedRoots.add(root);
           const r = analyzeLocalSource(root, { findings, app: server.id, label: `${server.name} (${path.basename(root)})`, focus: M.focus });
-          rec.source = { root, files: r.files, analysed: r.analysed, tools: r.tools.slice(0, 100) };
+          rec.source = { root, files: r.files, analysed: r.analysed, tools: r.tools, code: r.code };
           if (r.truncated) gap(notes, `The source of "${server.name}" has more files than the scan limit; only the first ${r.files - 1} were read.`);
+          sourceGaps(notes, server.name, r);
         }
       } else if (launch.script?.path && !script && !args.noSource) notes.push(`Server "${server.name}" runs ${launch.script.path}, a relative path with no working directory in the configuration; its source was not read.`);
     }
@@ -255,8 +264,9 @@ export async function scanMcp(args, { log = () => {} } = {}) {
     if (!st) { gap(notes, `--source ${dir}: no such file or directory.`); continue; }
     const rec = { id: `source:${root}`, key: `source|${root}`, name: root, client: 'cli', scope: 'target', file: null, transport: 'source', target: root };
     const r = analyzeLocalSource(root, { findings, app: rec.id, label: path.basename(root) || root, focus: M.focus });
-    rec.source = { root, files: r.files, analysed: r.analysed, tools: r.tools.slice(0, 100) };
+    rec.source = { root, files: r.files, analysed: r.analysed, tools: r.tools, code: r.code };
     if (r.truncated) gap(notes, `${root} has more files than the scan limit; only the first ${r.files - 1} were read.`);
+    sourceGaps(notes, root, r);
     if (!r.analysed) notes.push(`${root}: no JavaScript, TypeScript, Python or Go source was found to analyse.`);
     records.push(rec);
   }
@@ -327,7 +337,7 @@ export async function scanMcp(args, { log = () => {} } = {}) {
     const { tools, resources, resourceTemplates, prompts, definitions, ...slim } = rec;
     p.rec.remote = { ...slim, counts: { tools: tools.length, resources: resources.length, prompts: prompts.length } };
     if (definitions?.summary.truncated?.budgetExhausted) gap(notes, `${p.rec.name}: the definitions are larger than the scan budget; part of them was not checked for instructions to the model.`);
-    if (definitions) { p.rec.definitions = { tools: definitions.tools, summary: definitions.summary }; toolSets.push({ server: p.server, names: tools.map(t => String(t?.name ?? '')) }); }
+    if (definitions) { p.rec.definitions = { tools: definitions.tools, resources: definitions.resources, prompts: definitions.prompts, summary: definitions.summary }; toolSets.push({ server: p.server, names: tools.map(t => String(t?.name ?? '')) }); }
     if (rec.initialize) p.rec.server_info = { name: rec.initialize.serverInfo?.name, version: rec.initialize.serverInfo?.version, protocol: rec.initialize.protocolVersion, instructions: rec.initialize.instructions ? `${rec.initialize.instructions.slice(0, 500)}${rec.initialize.instructions.length > 500 ? '…' : ''}` : undefined };
   });
   const finalRecords = records.concat(probes.filter(p => p.discovered && !p.rec.dropped && !p.skip).map(p => p.rec)).filter((r, i, a) => !r.dropped && a.indexOf(r) === i);
@@ -339,10 +349,15 @@ export async function scanMcp(args, { log = () => {} } = {}) {
     if (args.noPackages) notes.push(`${new Set(registryPkgs.map(p => `${p.ecosystem}:${p.name}`)).size} package(s) were not downloaded for analysis (${args.offline ? '--offline' : '--no-packages'}); run ubel-package on them.`);
     else {
       const { results, keyOf } = await analysePackages(registryPkgs, { offline: args.offline, notes, log, max: args.maxPackages });
-      for (const [, r] of results) { if (r.resolved) scanned.packages++; adopt(findings, r.findings); }
+      for (const [k, r] of results) {
+        if (r.resolved) scanned.packages++;
+        adopt(findings, r.findings, k);
+        packages.push({ key: k, ecosystem: r.resolved?.ecosystem ?? k.split(':')[0], name: r.resolved?.name ?? null, version: r.resolved?.version ?? null, registry: r.resolved?.registry ?? null, app: r.appName, chunks: r.chunks, error: r.error, findings: r.findings.length, launched_by: [] });
+      }
       for (const rec of finalRecords) for (const p of rec.launch?.packages || []) {
-        const r = results.get(keyOf({ ecosystem: p.ecosystem, name: p.name, version: p.version }));
-        if (r) p.analysis = r.error ? { error: r.error } : { analysed_version: r.resolved.version, findings: r.findings.length };
+        const k = keyOf({ ecosystem: p.ecosystem, name: p.name, version: p.version });
+        const r = results.get(k);
+        if (r) { p.analysis = r.error ? { error: r.error } : { analysed_version: r.resolved.version, findings: r.findings.length }; p.analysis_key = k; packages.find(x => x.key === k)?.launched_by.push(rec.id); }
       }
     }
   }
@@ -355,7 +370,7 @@ export async function scanMcp(args, { log = () => {} } = {}) {
   const uniq = a => [...new Set(a)];
   const keptGaps = uniq(notes.gaps || []), keptNotes = uniq([...notes]);
   notes.length = 0; notes.push(...keptNotes); notes.gaps.length = 0; notes.gaps.push(...keptGaps);      // `gaps` is read-only on Notes: change it in place
-  return { servers: finalRecords, findings, notes, files: cfg.files.map(f => ({ client: f.client, file: f.file, scope: f.scope, servers: f.servers })), scanned };
+  return { servers: finalRecords, findings, notes, files: cfg.files.map(f => ({ client: f.client, file: f.file, scope: f.scope, servers: f.servers, mode: f.mode ?? null })), scanned, packages };
 }
 
 /** The command line behind both binaries. */

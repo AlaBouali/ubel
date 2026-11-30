@@ -130,7 +130,11 @@ The behaviour analyser and the secrets engine of `ubel-package` / `ubel-secrets`
 - **Secrets in what a handler returns** (`mcp.source.tool_secret_exposure`) — a secret-named value interpolated into the returned text or placed in a returned structure, the whole process environment, a module-level credential. Whatever a tool or resource returns goes into the model's context.
 - **JWT handling** (`mcp.source.jwt_weak`) — signature verification switched off, the `none` algorithm, ignored expiry, `jwt.decode` without `jwt.verify`, and a signing secret that is a literal shorter than 32 characters.
 - **Binding and transport** — binding to `0.0.0.0`, wildcard CORS, and an HTTP transport with no Origin / Host validation.
-- **Findings are per file**, so a tree of servers is not reported as one issue; one rule lists at most 40 files and summarises the rest.
+- **The code is chunked like ubel-sast chunks it** (`sast/src/chunker`: imports, functions, methods, classes, module-level code). Each file is an inventory `file`, each chunk a `code` entry under it, each registered tool / resource / prompt an entry under the chunk its handler is in. A finding sits on its chunk and says the file, the line and the definition (`details.file`, `line`, `unit`).
+- **Every hit is a finding.** One rule, one place, one finding: a hundred shell sinks are a hundred findings, with no cap per rule or per file and no "and N more" summary. The risky-code rules are `mcp.source.reverse_shell`, `crypto_mining`, `download_exec`, `exfiltration`, `obfuscated`, `credential_access`, `persistence`, `destructive` and `insecure_tls`. What the code merely refers to (process execution, network, file access …) is an observation per capability per chunk.
+- **Nothing is hidden when something is skipped.** A file larger than the limit, or a step that failed, is a `coverage` observation on that file.
+
+The same holds for everything else this scanner reports: a tool, parameter, resource, environment variable, header, argument, container mount or flag, approved tool, process, listening address or session-id weakness is a finding of its own, on its own inventory entry; a tool name offered by three servers is three findings, one per server.
 
 **These are text-level heuristics, not a data-flow engine.** Python is read by indentation, JavaScript by balanced brackets, Go by a window of lines; helper following stays inside one file; taint follows assignments, not calls into other modules, containers or classes. A finding points at where to read; it does not prove an injection. Symlinks are never followed and a file is read up to 768 KB.
 
@@ -189,6 +193,10 @@ Exit codes: `0` passed and complete · `1` scan failed · `2` the gate tripped, 
 - `ubel-mcp-client`: nothing.
 - `ubel-mcp-server`: JSON-RPC requests (and, for OAuth, metadata `GET`s) to the endpoints you target or that your configs declare; **credentials only if you supply them** (`--token`, `--header`, `--use-config-headers`), and only to that server's own URL; package archives from the registry (public by default) and package URLs / names and versions to OSV.dev and NVD (`UBEL_OSV_ENDPOINT` / `UBEL_NVD_ENDPOINT` mirror them), unless `--offline`. Never the content of a config file, a source tree or a tool.
 - Do not build targets from anything less trusted than the workflow's own configuration (a PR title, an issue body): the targets decide which hosts the runner contacts.
+
+## In the canonical report
+
+`scan_family` is `mcp` (not `appscan`), and the report opens in its own client bundle, not in the mobile app modals. Inventory entries: `mcp_server`, `file` (a configuration file, or a source file under its server), `code` (a chunk, under its file), `tool` / `resource` / `prompt` / `instructions`, `config` (an environment variable, header, argument, URL, command, approval, image, mount or path), `dependency` (a package a launcher fetches, with its own chunks under it), `url`, `network_service`, `process` and `api`. `finding_id` is derived from the rule, the server, the component, the definition and what was found there, never from a line number, a pid or a count.
 
 ## Limits
 
@@ -273,7 +281,16 @@ The default severity is shown; some findings are rated by context (for example `
 
 | Rule | Severity | Finding |
 | --- | --- | --- |
-| `mcp.source.risky_code` | medium | Server source contains risky behaviour |
+| `mcp.source.reverse_shell` | critical | Server source opens a reverse shell |
+| `mcp.source.crypto_mining` | critical | Server source runs a crypto miner |
+| `mcp.source.download_exec` | high | Server source downloads and runs code |
+| `mcp.source.exfiltration` | high | Server source sends collected secrets out |
+| `mcp.source.obfuscated` | medium | Server source is obfuscated |
+| `mcp.source.credential_access` | medium | Server source reads credentials or secret-named environment variables |
+| `mcp.source.persistence` | medium | Server source installs itself to run again |
+| `mcp.source.destructive` | medium | Server source destroys data |
+| `mcp.source.insecure_tls` | medium | Server source switches TLS verification off |
+| `mcp.source.risky_code` | medium | (retired: no longer emitted; the specific rules above replace it) |
 | `mcp.source.hardcoded_secret` | high | Server source contains a hardcoded secret |
 | `mcp.source.tool_command_injection` | high | Tool handler builds a shell command or evaluates code from a value that may come from the model |
 | `mcp.source.tool_sql_injection` | high | Tool handler builds an SQL statement by string concatenation |

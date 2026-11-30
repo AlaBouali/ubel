@@ -192,19 +192,23 @@ const snip = s => { const t = s.trim().replace(/\s+/g, ' '); return t.length > 1
 /**
  * @param {string} text   file content
  * @param {string} lang   one of LANGS (not 'msbuild': see analyzeMsbuild)
- * @returns {{behaviors:Map<string,{cat:string,label:string,count:number,line:number,snippet:string}>, risks:object[], stats:{lines:number, longest:number}}}
+ * @param {{maxPerRisk?:number}} [opts]  maxPerRisk: how many hits of one risk id are kept per file (default 5, which is what ubel-package lists; the MCP source scan
+ *        passes Infinity because it files every hit as a finding of its own)
+ * @returns {{behaviors:Map<string,{cat:string,label:string,count:number,line:number,lines:number[],snippet:string}>, risks:object[], stats:{lines:number, longest:number}}}
+ *          `lines` of a behavior: the line of every hit (`line` is the first), so a caller can say which part of the file each one is in
  */
-export function analyzeSource(text, lang) {
+export function analyzeSource(text, lang, opts = {}) {
   const behaviors = new Map();
   const risks = [];
+  const maxPerRisk = opts.maxPerRisk ?? 5;
   const add = (cat, label, n, line) => {
     const k = `${cat}\0${label}`;
     const e = behaviors.get(k);
-    if (e) e.count++; else behaviors.set(k, { cat, label, count: 1, line: n, snippet: snip(line) });
+    if (e) { e.count++; if (e.lines[e.lines.length - 1] !== n) e.lines.push(n); } else behaviors.set(k, { cat, label, count: 1, line: n, lines: [n], snippet: snip(line) });
   };
   const risk = (id, label, n, line, confidence = 'medium') => {
-    if (risks.some(r => r.id === id && r.line === n)) return;
-    if (risks.filter(r => r.id === id).length >= 5) return;
+    if (risks.some(r => r.id === id && r.line === n && r.label === label)) return;
+    if (risks.filter(r => r.id === id).length >= maxPerRisk) return;
     risks.push({ id, label, line: n, snippet: snip(line), confidence });
   };
   const lines = String(text).split(/\r?\n/);

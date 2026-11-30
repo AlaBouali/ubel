@@ -12,7 +12,13 @@
 //
 // The handler checks are HEURISTICS on text, not a data-flow engine. An argument that provably reaches a sink through the handler's own
 // assignments is reported with medium confidence; a non-literal that merely appears there with low confidence, which the shared Findings
-// class turns into one level less severity. Findings are per file, so a tree of servers is not reported as a single issue.
+// class turns into one level less severity.
+//
+// The code is cut into chunks by UBEL's SAST chunker (sast/src/chunker), the same one ubel-sast and ubel-mal use: imports, functions, methods,
+// classes and the module-level code between them. Every finding is ONE hit (one rule, one place) and points at the chunk it is in (`chunk_id`),
+// the file (`file`), the line, and, when it is in a tool / resource / prompt handler, that definition (`unit`). Nothing is capped or summarised:
+// a hundred hits are a hundred findings. The structure that was read (files, chunks, definitions, behaviours, files that were not read) is returned
+// for the report, where each of them is an inventory entry of its own.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,16 +27,17 @@ import { scanText } from '../../sca/secrets.js';
 import { mask } from '../../mobile/lib/findings.js';
 import { TYPES } from '../../canonical/types.js';
 import { parseUnits, taintedIdents, segmentAt, usesAny } from './handlers.js';
-import { analyzeDefinitions } from './defs.js';
+import { analyzeDefinitions, classify } from './defs.js';
 import { isPlaceholder } from './config_checks.js';
+import { buildChunksDetailed, EXT_FAMILY } from '../../sast/src/chunker/index.js';
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', '.venv', 'venv', 'env', '__pycache__', 'site-packages', '.tox', '.mypy_cache', '.pytest_cache', '.next', '.nuxt', 'target', 'vendor', '.idea', '.vscode']);
 const ROOT_MARKERS = ['package.json', 'pyproject.toml', 'setup.py', 'setup.cfg', 'go.mod', 'Cargo.toml'];
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|spec|fixtures?|examples?|docs?|mocks?)\//i;
-const PER_RULE_CAP = 40;                 // findings of one rule listed individually; the rest are summarised in one
 
-// risk id (from analyzeSource) → [severity, headline, finding type]. The rule (mcp.source.risky_code) is `mal`; reading secret-named environment
-// variables is something a server does legitimately (behavior), and switching TLS verification off is a weakness in the code (vuln).
+// risk id (from analyzeSource) → [severity, headline, finding type]. Each id is a rule of its own (mcp.source.<id>, mcp/lib/rules.js), so a finding says what
+// it found; reading secret-named environment variables is something a server does legitimately (behavior), and switching TLS verification off is a
+// weakness in the code (vuln).
 const RISK = {
   reverse_shell: ['critical', 'opens a reverse shell'], crypto_mining: ['critical', 'refers to a cryptocurrency miner'], download_exec: ['high', 'downloads and runs code'],
   exfiltration: ['high', 'collects secrets and has network access in the same file'], obfuscated: ['medium', 'contains obfuscated or encoded code'],
@@ -114,19 +121,39 @@ const FILE_PATTERNS = [
 const HTTP_TRANSPORT = /StreamableHTTPServerTransport|SSEServerTransport|streamableHttp|streamable_http|sse_app|run_sse_async|run_streamable_http|transport\s*=\s*["'](?:sse|streamable-http)["']/;
 const REBIND_GUARD = /enableDnsRebindingProtection\s*:\s*true|allowedHosts|allowedOrigins|allowed_hosts|allowed_origins|validateOrigin|checkOrigin|hostHeaderValidation|TransportSecuritySettings|enable_dns_rebinding_protection\s*=\s*True|headers\[['"]origin['"]\]|headers\.origin|\.get\(['"]origin['"]\)/i;
 
-/** Findings are emitted per file; one rule lists at most PER_RULE_CAP of them and summarises the rest. */
-function makeEmitter(findings, app, label) {
-  const counts = new Map(), overflow = new Map();
-  return {
-    emit(rule, { file, key, ...f }) {
-      const n = (counts.get(rule) || 0) + 1; counts.set(rule, n);
-      if (n > PER_RULE_CAP) { const o = overflow.get(rule) || overflow.set(rule, { files: new Set(), first: f }).get(rule); o.files.add(file); return; }
-      findings.add(rule, { app, origin: 'app', artifact: `${label} → ${file}`, key: `${key}:${file}`, ...f });
-    },
-    flush() {
-      for (const [rule, o] of overflow) findings.add(rule, { app, origin: 'app', artifact: label, key: `overflow:${rule}`, severity: o.first.severity, finding_type: o.first.finding_type, confidence: o.first.confidence, title: o.first.title, description: `${o.files.size} more file(s) in ${label} have the same finding as the ${PER_RULE_CAP} listed above.`, evidence: [...o.files].slice(0, 20) });
-    },
+const norm = s => String(s ?? '').replace(/\s+/g, ' ').trim();
+
+/** The SAST chunker's chunks of one file, with relative ids, and a function that says which chunk a line of the file is in. */
+function chunkFileOf(abs, rel, text, language, maxBytes) {
+  const { chunks } = buildChunksDetailed(abs, { silent: true, maxChunks: Number.MAX_SAFE_INTEGER, maxChunkSize: 12000, includeMinified: true, maxFileSize: maxBytes });
+  const seen = new Map();
+  const list = chunks.map(c => {
+    let id = c.file && c.id.startsWith(c.file) ? rel + c.id.slice(c.file.length) : `${rel}:${c.id}`;
+    const n = (seen.get(id) || 0) + 1; seen.set(id, n);
+    if (n > 1) id = `${id}~${n}`;                                         // two functions of one name in one file: told apart by order
+    const part = id.match(/#part(\d+)/);
+    return { id, file: rel, type: c.type, class: c.class ?? null, name: c.name ?? null, startLine: c.startLine, endLine: c.endLine, language, part: part ? Number(part[1]) : null, _code: c.code };
+  });
+  const lines = text.split('\n');
+  const real = list.filter(c => c.type !== 'module_code' && c.type !== 'imports');
+  const imports = list.filter(c => c.type === 'imports');
+  const modules = list.filter(c => c.type === 'module_code');
+  const lineSet = c => (c._set ||= new Set(c._code.split('\n').map(l => l.trim()).filter(Boolean)));
+  // module_code and imports are the lines no function owns, joined: their start / end are not real line numbers, so they are found by the line's text
+  const at = (line) => {
+    if (!line || line < 1) return null;
+    let best = null;
+    for (const c of real) if (line >= c.startLine && line <= c.endLine && (!best || c.endLine - c.startLine < best.endLine - best.startLine)) best = c;
+    if (best) return best;
+    const t = (lines[line - 1] || '').trim();
+    if (t) {
+      const imp = imports.find(c => lineSet(c).has(t)); if (imp) return imp;
+      const mod = modules.find(c => lineSet(c).has(t)); if (mod) return mod;
+      const any = real.find(c => lineSet(c).has(t)); if (any) return any;     // the chunker's line range of a function is not always the lines it holds: its text is
+    }
+    return modules[0] || null;
   };
+  return { chunks: list, at };
 }
 
 /**
@@ -134,73 +161,117 @@ function makeEmitter(findings, app, label) {
  * @param {{findings:object, app:string, label:string, focus?:'server'|'client'|'all', maxFiles?:number, maxFileKb?:number}} o
  *   focus 'server' reads the code as an MCP server; 'client' as an app that embeds an MCP client (auto-approval). Both always run the behaviour
  *   analysis and the secrets engine.
- * @returns {{files:number, analysed:number, tools:{name:string,file:string,line:number}[], truncated:boolean, root:string}}
+ * @returns {{files:number, analysed:number, tools:{name:string,file:string,line:number}[], truncated:boolean, root:string,
+ *   code:{files:object[], chunks:object[], units:object[], behaviors:object[], skipped:object[], errors:object[]}}}
+ *   code.chunks / code.files / code.units / code.behaviors are what the canonical report files as inventory entries; findings point at them by
+ *   `chunk_id` / `file` / `unit`. code.skipped and code.errors are what was NOT read, each one an observation of its own.
  */
 export function analyzeLocalSource(root, o) {
   const { findings, app, label } = o;
   const serverSide = o.focus !== 'client', clientSide = o.focus !== 'server';
-  const limits = { maxFiles: o.maxFiles ?? 800, truncated: false };
+  const limits = { maxFiles: o.maxFiles ?? 5000, truncated: false };
   const maxBytes = (o.maxFileKb ?? 768) * 1024;
-  const out = { files: 0, analysed: 0, tools: [], truncated: false, root };
+  const code = { files: [], chunks: [], units: [], behaviors: [], skipped: [], errors: [] };
+  const out = { files: 0, analysed: 0, tools: [], truncated: false, root, code };
   const stat = (() => { try { return fs.statSync(root); } catch { return null; } })();
   if (!stat) return out;
   const base = stat.isDirectory() ? root : path.dirname(root);
   const list = stat.isDirectory() ? walk(root, limits) : [root][Symbol.iterator]();
-  const { emit, flush } = makeEmitter(findings, app, label);
 
   for (const file of list) {
     out.files++;
     const rel = path.relative(base, file).split(path.sep).join('/');
-    let fst; try { fst = fs.statSync(file); } catch { continue; }
-    if (fst.size > maxBytes || fst.size === 0) continue;
-    let buf; try { buf = fs.readFileSync(file); } catch { continue; }
+    let fst; try { fst = fs.statSync(file); } catch { code.skipped.push({ file: rel, reason: 'could not be read' }); continue; }
+    if (fst.size === 0) continue;
+    const ext = path.extname(rel).toLowerCase();
+    const looksSource = !!(EXT_FAMILY[ext] || detectLang(rel, ''));
+    if (fst.size > maxBytes) { if (looksSource) code.skipped.push({ file: rel, reason: `larger than ${Math.round(maxBytes / 1024)} KB`, bytes: fst.size }); continue; }
+    let buf; try { buf = fs.readFileSync(file); } catch { if (looksSource) code.skipped.push({ file: rel, reason: 'could not be read' }); continue; }
     if (buf.includes(0)) continue;                                        // binary
     const text = buf.toString('utf8');
     const lang = detectLang(rel, text.slice(0, 200));
-    if (!lang) continue;
-    out.analysed++;
+    const family = EXT_FAMILY[ext] || null;
+    if (!lang && !family) continue;
+    if (lang) out.analysed++;
     const lines = text.split(/\r?\n/);
-    const lineAt = idx => text.slice(0, idx).split('\n').length;
 
-    // behaviour of the code
-    try {
-      const a = analyzeSource(text, lang);
-      for (const r of a.risks) {
-        if (!RISK[r.id]) continue;
-        const [sev, headline, type] = RISK[r.id];
-        emit('mcp.source.risky_code', { file: rel, key: `risk:${r.id}`, severity: sev, ...(type ? { finding_type: type } : {}), confidence: r.confidence || 'medium', title: `Server source ${headline}`, description: `${rel} ${headline}.`, evidence: [`${rel}${r.line ? `:${r.line}` : ''} ${r.label}${r.snippet ? ` — ${r.snippet}` : ''}`] });
-      }
-    } catch { /* an unparsable file is skipped, not fatal */ }
+    // chunks, as ubel-sast cuts them
+    let idx = { chunks: [], at: () => null };
+    try { idx = chunkFileOf(file, rel, text, family || lang, maxBytes); }
+    catch (e) { code.errors.push({ file: rel, error: `the file could not be cut into chunks: ${e.message}` }); }
+    const fileEntry = { path: rel, language: family || lang, bytes: fst.size, lines: lines.length, chunks: idx.chunks.length, analysed: !!lang };
+    code.files.push(fileEntry);
+    for (const { _code, _set, ...c } of idx.chunks) code.chunks.push(c);
 
-    // secrets (not in tests, examples or docs)
+    // ── one finding per hit ──────────────────────────────────────────────────────────────────────────────────────────────────
+    const occ = new Map();
+    const emit = (rule, { line, key, unit, ...f }) => {
+      const ch = line ? idx.at(line) : null;
+      const where = ch ? ch.id : rel;
+      const k = `${rule}|${where}|${unit || ''}|${key}`;
+      const n = occ.get(k) || 0; occ.set(k, n + 1);                       // the same thing twice in one chunk: told apart by order, never by line
+      findings.add(rule, {
+        app, origin: 'app', file: rel, ...(ch ? { chunk_id: ch.id } : {}), ...(line ? { line } : {}), ...(unit ? { unit } : {}),
+        artifact: `${rel}${ch ? ` → ${ch.class ? `${ch.class}.` : ''}${ch.name}` : ''}`, key: `${rel}|${where}|${unit || ''}|${key}|${n}`, ...f,
+      });
+    };
+    const lineAt = i => text.slice(0, i).split('\n').length;
+    const everyMatch = (re, fn) => { const g = global(re); for (let m; (m = g.exec(text));) { fn(m, lineAt(m.index)); if (m[0] === '') g.lastIndex++; } };
+
+    // behaviour of the code: every risky hit, and the capabilities the code refers to (one observation per capability per chunk)
+    if (lang) {
+      try {
+        const a = analyzeSource(text, lang, { maxPerRisk: Infinity });
+        for (const r of a.risks) {
+          if (!RISK[r.id]) continue;
+          const [sev, headline] = RISK[r.id];
+          emit(`mcp.source.${r.id}`, { line: r.line, key: `${r.label}|${norm(r.snippet)}`, severity: sev, confidence: r.confidence || 'medium', title: `Server source ${headline}`, description: `${rel}${r.line ? ` (line ${r.line})` : ''} ${headline}: ${r.label}.`, evidence: [`${rel}${r.line ? `:${r.line}` : ''} ${r.label}${r.snippet ? ` — ${r.snippet}` : ''}`] });
+        }
+        for (const b of a.behaviors.values()) {
+          const byChunk = new Map();
+          for (const ln of b.lines) { const ch = idx.at(ln); const k = ch ? ch.id : ''; (byChunk.get(k) || byChunk.set(k, []).get(k)).push(ln); }
+          for (const [cid, lns] of byChunk) code.behaviors.push({ file: rel, chunk_id: cid || null, category: b.cat, label: b.label, count: lns.length, lines: lns, snippet: b.snippet });
+        }
+      } catch (e) { code.errors.push({ file: rel, error: `the behaviour analysis failed: ${e.message}` }); }
+    }
+
+    // secrets (not in tests, examples or docs): every one
     if (!TEST_PATH.test(rel)) {
       try {
-        const seen = new Set();
         for (const h of scanText(lines, rel)) {
-          const k = h.fingerprint || `${h.line}`; if (seen.has(k) || seen.size >= 10) continue; seen.add(k);
-          emit('mcp.source.hardcoded_secret', { file: rel, key: `secret:${k}`, line: h.line, title: `Hardcoded secret in server source: ${h.title}`, confidence: /^generic/.test(h.id) ? 'low' : 'high', description: `${h.title} in ${rel} (line ${h.line}).`, evidence: [h.match_preview || mask('x')] });
+          emit('mcp.source.hardcoded_secret', { line: h.line, key: `secret:${h.fingerprint || `${h.id}|${h.match_preview}`}`, title: `Hardcoded secret in server source: ${h.title}`, confidence: /^generic/.test(h.id) ? 'low' : 'high', description: `${h.title} in ${rel} (line ${h.line}).`, evidence: [h.match_preview || mask('x')] });
         }
-      } catch { /* best-effort */ }
+      } catch (e) { code.errors.push({ file: rel, error: `the secrets scan failed: ${e.message}` }); }
     }
 
     // MCP shape: tools, resources, prompts
     if (serverSide && (lang === 'js' || lang === 'py' || lang === 'go')) {
       const { units, helpers, instructions } = parseUnits(text, lang);
-      for (const u of units) if (u.kind === 'tool') out.tools.push({ name: u.name, file: rel, line: u.line });
+      const unitAt = new Map();                                           // "kind:name" → the unit record of this file
+      for (const u of units) {
+        const ch = idx.at(u.line) || idx.at(u.bodyLine);
+        const rec = { kind: u.kind, name: u.name, file: rel, line: u.line, chunk_id: ch ? ch.id : null, uri: u.uri || null, description: snip(u.description || '', 300), params: (u.params || []).map(p => p.name), capabilities: u.kind === 'tool' ? classify({ name: u.name, description: u.description, inputSchema: { properties: Object.fromEntries((u.params || []).map(p => [p.name, {}])) } }) : [] };
+        code.units.push(rec); unitAt.set(`${u.kind}:${u.name}`, rec);
+        if (u.kind === 'tool') out.tools.push({ name: u.name, file: rel, line: u.line });
+      }
 
-      // 1. the descriptions go through the definition analysis a live server's would
+      // 1. the descriptions go through the definition analysis a live server's would; each finding is about one definition and sits on its chunk
       if (units.length || instructions) {
-        const before = findings.list.length;
         analyzeDefinitions({
-          server: { id: `${app}|${rel}`, name: label, client: 'source' }, static: true, exposure: 'loopback', unauthenticated: false, instructions: instructions || undefined,
+          server: { id: app, name: label, client: 'source' }, static: true, exposure: 'loopback', unauthenticated: false, instructions: instructions || undefined,
           tools: units.filter(u => u.kind === 'tool').map(u => ({ name: u.name, description: u.description, inputSchema: { type: 'object', properties: Object.fromEntries(u.params.map(p => [p.name, { ...(p.type ? { type: p.type } : {}), ...(p.description ? { description: p.description } : {}) }])) } })),
           resources: units.filter(u => u.kind === 'resource').map(u => ({ uri: u.uri || '', name: u.name, description: u.description })),
           prompts: units.filter(u => u.kind === 'prompt').map(u => ({ name: u.name, description: u.description })),
-        }, { findings });
-        for (const f of findings.list.slice(before)) { f.artifact = `${label} → ${rel} → ${f.artifact}`; }
+        }, {
+          findings,
+          decorate: (def, f) => {
+            const u = def ? unitAt.get(`${def.kind}:${def.name}`) : null;
+            return { file: rel, ...(u?.chunk_id ? { chunk_id: u.chunk_id } : {}), ...(u?.line ? { line: u.line } : {}), artifact: `${rel} → ${f.artifact}`, key: `${rel}|${f.key ?? ''}` };
+          },
+        });
       }
 
-      // 2. handler sinks: direct, and through helper functions of the same file
+      // 2. handler sinks: direct, and through helper functions of the same file — every hit is a finding
       if (SINKS[lang] && units.length) {
         const helperSinks = new Map();                                    // helper name → Set(kind)
         for (const h of helpers.values()) {
@@ -220,23 +291,22 @@ export function analyzeLocalSource(root, o) {
             }
           }
         }
-        const perKind = new Map();                                        // kind → {headline, conf, ev[] (argument reaches the sink), weak[] (a non-literal only)}
-        const record = (kind, headline, conf, ev) => {
-          const e = perKind.get(kind) || perKind.set(kind, { headline, conf: 'low', ev: [], weak: [] }).get(kind);
-          const list = conf === 'medium' ? e.ev : e.weak;
-          if (conf === 'medium') e.conf = 'medium';
-          if (list.length < 8) list.push(ev);
+        const sinkFinding = (u, kind, headline, conf, line, hitText, via) => {
+          const reaches = conf === 'medium';
+          emit(`mcp.source.tool_${kind}`, {
+            line, unit: `${u.kind}:${u.name}`, key: `sink:${kind}:${via || ''}:${norm(hitText)}`, confidence: conf,
+            description: `The ${u.kind} "${u.name}" ${via ? `calls ${via}(…), which ` : ''}${headline} (${rel}, line ${line}).${reaches ? ' A parameter of the handler reaches the call through the handler\'s own assignments.' : ' This is a text-level heuristic that could not follow a parameter to the call, so read the handler before concluding.'}`,
+            evidence: [`${u.kind} "${u.name}" (${rel}:${line}) — ${snip(hitText)}${reaches ? ' [argument reaches it]' : ''}`],
+          });
         };
         for (const u of units) {
           const tainted = taintedIdents(u.taintRoots, u.body, lang);
-          const at = idx => u.bodyLine + u.body.slice(0, idx).split('\n').length - 1;
+          const at = i => u.bodyLine + u.body.slice(0, i).split('\n').length - 1;
           for (const [kind, re, hint, headline] of SINKS[lang]) {
+            if (hint && hint.test(text)) continue;
             for (const hit of u.body.matchAll(global(re))) {
-              if (hint && hint.test(text)) break;
-              const seg = segmentAt(u.body, hit.index);
-              const t = tainted.size > 0 && usesAny(seg, tainted);
-              record(kind, headline, t ? 'medium' : 'low', `${u.kind} "${u.name}" (${rel}:${at(hit.index)}) — ${snip(hit[0])}${t ? ' [argument reaches it]' : ''}`);
-              break;
+              const t = tainted.size > 0 && usesAny(segmentAt(u.body, hit.index), tainted);
+              sinkFinding(u, kind, headline, t ? 'medium' : 'low', at(hit.index), hit[0]);
             }
           }
           for (const [name, kinds] of helperSinks) {
@@ -247,53 +317,49 @@ export function analyzeLocalSource(root, o) {
               for (const kind of kinds) {
                 const [, , hint, headline] = SINKS[lang].find(s => s[0] === kind);
                 if (hint && hint.test(text)) continue;
-                record(kind, headline, t ? 'medium' : 'low', `${u.kind} "${u.name}" (${rel}:${at(hit.index)}) — calls ${name}(…), which ${headline}${t ? ' [argument reaches it]' : ''}`);
+                sinkFinding(u, kind, headline, t ? 'medium' : 'low', at(hit.index), hit[0], name);
               }
-              break;
             }
           }
         }
-        for (const [kind, e] of perKind) emit(`mcp.source.tool_${kind}`, { file: rel, key: `sink:${kind}`, confidence: e.conf, description: `Handler(s) in ${rel} ${e.headline}.${e.conf === 'medium' ? ' A parameter of the handler reaches the call through the handler\'s own assignments.' : ' This is a text-level heuristic that could not follow a parameter to the call, so read the handler before concluding anything.'}`, evidence: e.ev.length ? e.ev : e.weak });
       }
 
-      // 3. secrets in what a handler returns
+      // 3. secrets in what a handler returns: every line
       if (lang === 'py' || lang === 'js') {
-        const hits = new Map();
         for (const u of units) {
           u.body.split('\n').forEach((l, i) => {
             if (LOG_LINE.test(l)) return;
-            for (const [what, conf, re] of OUT) if (re.test(l)) { const e = hits.get(what) || hits.set(what, { conf, ev: [] }).get(what); if (e.ev.length < 6) e.ev.push(`${u.kind} "${u.name}" (${rel}:${u.bodyLine + i}) — ${snip(l.trim())}`); }
+            for (const [what, conf, re] of OUT) if (re.test(l)) {
+              const line = u.bodyLine + i;
+              emit('mcp.source.tool_secret_exposure', { line, unit: `${u.kind}:${u.name}`, key: `out:${what}:${norm(l)}`, confidence: conf, description: `The ${u.kind} "${u.name}" ${what} (${rel}, line ${line}). Whatever a tool or resource returns goes into the model's context.`, evidence: [`${u.kind} "${u.name}" (${rel}:${line}) — ${snip(l.trim())}`] });
+            }
           });
         }
-        if (hits.size) emit('mcp.source.tool_secret_exposure', { file: rel, key: 'secret_out', confidence: [...hits.values()].some(h => h.conf === 'medium') ? 'medium' : 'low', description: `Handler(s) in ${rel}: ${[...hits.keys()].join('; ')}. Whatever a tool or resource returns goes into the model's context.`, evidence: [...hits.values()].flatMap(h => h.ev).slice(0, 8) });
       }
 
       // 4. file-level: HTTP transport without Origin / Host validation
-      if (HTTP_TRANSPORT.test(text) && !REBIND_GUARD.test(text) && lang !== 'go') emit('mcp.source.dns_rebinding', { file: rel, key: 'dns_rebinding', confidence: 'low', description: `${rel} serves MCP over HTTP with no Origin or Host validation that this scan can see.`, evidence: [rel] });
+      if (lang !== 'go' && HTTP_TRANSPORT.test(text) && !REBIND_GUARD.test(text)) {
+        const m = HTTP_TRANSPORT.exec(text);
+        emit('mcp.source.dns_rebinding', { line: lineAt(m.index), key: 'dns_rebinding', confidence: 'low', description: `${rel} serves MCP over HTTP with no Origin or Host validation that this scan can see.`, evidence: [`${rel}:${lineAt(m.index)} — ${snip(m[0])}`] });
+      }
     }
 
-    // 5. JWT
+    // 5. JWT: every weak construct
     if ((lang === 'py' || lang === 'js') && JWT_FILE.test(text) && !TEST_PATH.test(rel)) {
-      const ev = [];
-      for (const [what, re] of JWT_BAD) { const m = re.exec(text); if (m) ev.push(`${rel}:${lineAt(m.index)} ${what} — ${snip(m[0])}`); }
-      if (lang === 'js' && /\bjwt\.decode\s*\(/.test(text) && !/\bjwt\.verify\s*\(/.test(text)) ev.push(`${rel} decodes a token with jwt.decode and never calls jwt.verify`);
+      for (const [what, re] of JWT_BAD) everyMatch(re, (m, line) => emit('mcp.source.jwt_weak', { line, key: `jwt:${what}:${norm(m[0])}`, confidence: 'medium', title: `Token handling ${what}`, description: `${rel} (line ${line}) ${what}, which lets tokens be forged.`, evidence: [`${rel}:${line} ${what} — ${snip(m[0])}`] }));
+      if (lang === 'js' && !/\bjwt\.verify\s*\(/.test(text)) everyMatch(/\bjwt\.decode\s*\(/, (m, line) => emit('mcp.source.jwt_weak', { line, key: 'jwt:decode-only', confidence: 'medium', title: 'Token is decoded without being verified', description: `${rel} (line ${line}) decodes a token with jwt.decode and never calls jwt.verify, so a forged token is accepted.`, evidence: [`${rel}:${line} jwt.decode without jwt.verify`] }));
       lines.forEach((l, i) => {
         const m = l.match(/^\s*(?:export\s+)?(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*b?["']([^"'\n]{1,31})["']\s*;?\s*(?:#.*|\/\/.*)?$/);
-        if (m && JWT_SECRET_NAME.test(m[1]) && !isPlaceholder(m[2])) ev.push(`${rel}:${i + 1} ${m[1]} is a ${m[2].length}-character literal (${mask(m[2])}); HS256 needs at least 32 random bytes`);
+        if (m && JWT_SECRET_NAME.test(m[1]) && !isPlaceholder(m[2])) emit('mcp.source.jwt_weak', { line: i + 1, key: `jwt:short-secret:${m[1]}`, confidence: 'medium', title: 'Token signing secret is short and written in the code', description: `${rel} (line ${i + 1}): ${m[1]} is a ${m[2].length}-character literal; HS256 needs at least 32 random bytes.`, evidence: [`${rel}:${i + 1} ${m[1]} = ${mask(m[2])}`] });
       });
-      if (ev.length) emit('mcp.source.jwt_weak', { file: rel, key: 'jwt', confidence: 'medium', description: `${rel} handles tokens in a way that lets them be forged or guessed.`, evidence: ev.slice(0, 8) });
     }
 
-    // 6. bind / CORS / auto-approval
+    // 6. bind / CORS / auto-approval: every occurrence
     for (const [id, rule, re, headline] of FILE_PATTERNS) {
       if (id === 'auto_approve' ? !clientSide : !serverSide) continue;
-      re.lastIndex = 0;
-      const ev = []; let m;
-      while ((m = re.exec(text)) && ev.length < 3) ev.push(`${rel}:${lineAt(m.index)} — ${snip(m[0])}`);
-      if (ev.length) emit(rule, { file: rel, key: rule, confidence: 'medium', description: `${rel} ${headline}.`, evidence: ev });
+      everyMatch(re, (m, line) => emit(rule, { line, key: `${rule}:${norm(m[0])}`, confidence: 'medium', description: `${rel} (line ${line}) ${headline}.`, evidence: [`${rel}:${line} — ${snip(m[0])}`] }));
     }
   }
   out.truncated = limits.truncated;
-  flush();
   return out;
 }

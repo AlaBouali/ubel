@@ -168,7 +168,8 @@
                 "posture",
                 "runtime",
                 "easm",
-                "appscan"
+                "appscan",
+                "mcp"
               ],
               "description": "which translator produced the report: route on this"
             },

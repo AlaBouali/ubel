@@ -47,22 +47,27 @@ export function matchProcesses(server, launch, procs) {
 export function describeProcess(server, p, procs, listenAll, findings) {
   const add = (rule, f) => findings.add(rule, { app: server.id, origin: 'app', ...f });
   const label = `pid ${p.pid} (${p.comm || '?'})`;
+  const pu = `process:${p.comm || '?'}#${p.pid}`;                         // "#pid" tells the canonical report which process; it is not part of a finding's identity
   const cmd = [p.cmdline[0], ...redactArgs(p.cmdline.slice(1))].join(' ').slice(0, 300);
   if (p.uid === 0 && !/^(?:docker|dockerd|containerd|podman)/.test(p.comm || '')) {
-    add('mcp.process.root', { artifact: label, key: `root:${p.pid}`, description: `The process of the server "${server.name}" runs as root (${label}).`, evidence: [cmd] });
+    add('mcp.process.root', { unit: pu, artifact: label, key: `root:${p.pid}`, description: `The process of the server "${server.name}" runs as root (${label}).`, evidence: [cmd] });
   }
-  if (p.deleted) add('mcp.process.deleted_binary', { artifact: label, key: `deleted:${p.pid}`, description: `The executable of ${label}, ${p.exe}, was deleted while the process runs.`, evidence: [p.exe] });
+  if (p.deleted) add('mcp.process.deleted_binary', { unit: pu, artifact: label, key: `deleted:${p.pid}`, description: `The executable of ${label}, ${p.exe}, was deleted while the process runs.`, evidence: [p.exe] });
   const kids = children(p.pid, procs);
   const sus = kids.filter(k => NET_TOOLS.has(k.comm) || SHELLS.has(k.comm));
   const net = sus.filter(k => NET_TOOLS.has(k.comm));
-  if (sus.length) add('mcp.process.suspicious_child', {
-    artifact: label, key: `children:${p.pid}`, severity: net.some(k => /^(?:nc|ncat|netcat|socat)$/.test(k.comm)) ? 'high' : net.length ? 'medium' : 'low',
-    description: `${label} has ${sus.length} descendant process(es) that are ${net.length ? 'network tools' : 'shells'}: ${sus.slice(0, 5).map(k => k.comm).join(', ')}. A tool server normally starts neither, unless one of its tools is meant to run commands.`,
-    evidence: sus.slice(0, 5).map(k => `pid ${k.pid} ${k.comm}: ${[k.cmdline[0], ...redactArgs(k.cmdline.slice(1))].join(' ').slice(0, 200)}`),
-  });
+  for (const k of sus) {
+    const isNet = NET_TOOLS.has(k.comm);
+    add('mcp.process.suspicious_child', {
+      unit: `process:${k.comm || '?'}#${k.pid}`, artifact: `pid ${k.pid} (${k.comm || '?'})`, key: `child:${p.pid}:${k.pid}`,
+      severity: /^(?:nc|ncat|netcat|socat)$/.test(k.comm) ? 'high' : isNet ? 'medium' : 'low',
+      description: `${label} has a descendant process that is ${isNet ? 'a network tool' : 'a shell'}: pid ${k.pid} ${k.comm}. A tool server normally starts neither, unless one of its tools is meant to run commands.`,
+      evidence: [`pid ${k.pid} ${k.comm}: ${[k.cmdline[0], ...redactArgs(k.cmdline.slice(1))].join(' ').slice(0, 200)}`],
+    });
+  }
   const mine = listenAll.filter(l => l.pid === p.pid || kids.some(k => k.pid === l.pid));
   for (const l of mine) {
-    if (isAnyAddr(l.addr)) add('mcp.remote.network_exposed', { artifact: `http://127.0.0.1:${l.port}`, key: `bind:${l.port}`, description: `${label} listens on ${l.addr}:${l.port}, that is on every network interface, not only on loopback.`, evidence: [`${l.addr}:${l.port}`] });
+    if (isAnyAddr(l.addr)) add('mcp.remote.network_exposed', { unit: `listener:${l.addr}:${l.port}`, artifact: `http://127.0.0.1:${l.port}`, key: `bind:${l.port}`, description: `${label} listens on ${l.addr}:${l.port}, that is on every network interface, not only on loopback.`, evidence: [`${l.addr}:${l.port}`] });
   }
   return {
     pid: p.pid, ppid: p.ppid, uid: p.uid, comm: p.comm, cmdline: cmd, cwd: p.cwd, deleted: p.deleted || undefined,

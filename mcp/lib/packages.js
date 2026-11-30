@@ -31,20 +31,26 @@ export async function analysePackages(pkgs, o) {
         catch (e) { gap(o.notes, `Advisory lookup for ${p.name} failed: ${e.message}`); }
       } else gap(o.notes, `Advisories for ${p.name} were not checked (--offline).`);
       for (const n of scan.notes?.gaps || []) gap(o.notes, `${p.name}@${scan.package.version}: ${String(n).replace(/;?\s*see the Dependencies tab\.?/i, '.')}`);
-      results.set(k, { findings: analysed.concat(advisories), resolved: scan.package, error: null });
+      // the code chunks both static engines cut (the engines' own records, as ubel-package reports them) are kept: the canonical report files each one as an
+      // inventory `code` entry under its file, and the engines' findings point at them
+      results.set(k, { findings: analysed.concat(advisories), resolved: scan.package, chunks: Array.isArray(scan.chunks) ? scan.chunks : [], appName: scan.appName ?? null, error: null });
     } catch (e) {
       gap(o.notes, `${p.ecosystem} package ${p.name}${p.version ? `@${p.version}` : ''} could not be fetched for analysis: ${e.message}`);
-      results.set(k, { findings: [], resolved: null, error: e.message });
+      results.set(k, { findings: [], resolved: null, chunks: [], appName: null, error: e.message });
     }
   }
   return { results, keyOf: key };
 }
 
-/** Adds findings produced by ubel-package to this scan's list once each (the same release behind two servers is reported once). */
-export function adopt(findings, list) {
+/**
+ * Adds findings produced by ubel-package to this scan's list once each (the same release behind two servers is reported once). Each one is stamped with the
+ * package it is about (`package`: the analysis key), so the canonical report files it under that package and its chunk, not under a server.
+ */
+export function adopt(findings, list, pkgKey = null) {
   let n = 0;
   for (const f of list) {
     if (findings.list.some(x => x.fingerprint === f.fingerprint)) continue;
+    if (pkgKey) f.package = pkgKey;
     findings.list.push(f); n++;
   }
   return n;

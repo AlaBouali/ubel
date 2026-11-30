@@ -122,7 +122,9 @@ const SENSITIVE_NAME = /(?:credential|secret|passw(?:or)?d|private[_ -]?key|api[
  */
 export function analyzeDefinitions(d, ctx) {
   const { server } = d;
-  const add = (rule, f) => ctx.findings.add(rule, { app: server.id, origin: 'app', ...f });
+  // ctx.decorate(def, finding fields) → fields to add: the source scan puts the definition's code chunk, file and line on the finding and prefixes the
+  // artifact with the file, so the same tool name in two files is two findings. `def` is { kind, name } (kind: tool | resource | prompt | instructions).
+  const add = (rule, f, def) => ctx.findings.add(rule, { app: server.id, origin: 'app', ...f, ...(def ? { unit: `${def.kind}:${def.name}` } : {}), ...(ctx.decorate ? ctx.decorate(def || null, f) : {}) });
   const exposedUnauth = d.unauthenticated === true;
   const reachable = d.exposure === 'public' ? 'public' : d.exposure === 'private' ? 'private' : 'loopback';
   const toolsOut = [];
@@ -131,15 +133,17 @@ export function analyzeDefinitions(d, ctx) {
 
   // 1. strings the model reads
   const targets = [];
-  const walk = (kind, item, label) => {
+  const defOf = new Map();                                                                  // label ("tools.name") → { kind, name }
+  const walk = (kind, item, label, name) => {
+    defOf.set(label.split('.').slice(0, 2).join('.'), { kind, name: String(name ?? '?') });
     for (const s of collectStrings(item, label)) targets.push({ kind, label, ...s });
   };
   const lab = x => visible(String(x ?? '?')).replace(/\./g, '·').slice(0, 80) || '?';          // labels are shown to people: no invisible characters, no dots (the path separator)
-  (d.tools || []).forEach(t => walk('tool', t, `tools.${lab(t?.name)}`));
-  (d.resources || []).forEach(r => walk('resource', r, `resources.${lab(r?.name ?? r?.uri)}`));
-  (d.resourceTemplates || []).forEach(r => walk('resource', r, `resourceTemplates.${lab(r?.name ?? r?.uriTemplate)}`));
-  (d.prompts || []).forEach(p => walk('prompt', p, `prompts.${lab(p?.name)}`));
-  if (typeof d.instructions === 'string') walk('instructions', d.instructions, 'instructions');
+  (d.tools || []).forEach(t => walk('tool', t, `tools.${lab(t?.name)}`, t?.name));
+  (d.resources || []).forEach(r => walk('resource', r, `resources.${lab(r?.name ?? r?.uri)}`, r?.name ?? r?.uri));
+  (d.resourceTemplates || []).forEach(r => walk('resource', r, `resourceTemplates.${lab(r?.name ?? r?.uriTemplate)}`, r?.name ?? r?.uriTemplate));
+  (d.prompts || []).forEach(p => walk('prompt', p, `prompts.${lab(p?.name)}`, p?.name));
+  if (typeof d.instructions === 'string') walk('instructions', d.instructions, 'instructions', 'instructions');
   // group per definition so one finding says which definition and which field
   const byDef = new Map();
   for (const t of targets) (byDef.get(t.label.split('.').slice(0, 2).join('.')) || byDef.set(t.label.split('.').slice(0, 2).join('.'), []).get(t.label.split('.').slice(0, 2).join('.'))).push(t);
@@ -164,8 +168,8 @@ export function analyzeDefinitions(d, ctx) {
       add('mcp.tool.hidden_unicode', {
         artifact: defLabel, key: `hidden:${defLabel}`, severity: smuggled ? 'critical' : 'high',
         description: `${defLabel} contains ${hidden.reduce((a, h) => a + h.count, 0)} invisible character(s) (${kinds.join(', ')}) in ${hidden.length} field(s). They are not visible to the person approving the tool, but the model reads them.${smuggled ? ' The Unicode tag characters decode to hidden ASCII text, which is shown below.' : ''}`,
-        evidence: [...hidden.slice(0, 4).map(h => `${h.path}: ${h.count} × ${h.kinds.join(', ')}`), ...(smuggled ? [`hidden text: ${snip(smuggled, 200)}`] : [])],
-      });
+        evidence: [...hidden.map(h => `${h.path}: ${h.count} × ${h.kinds.join(', ')}`), ...(smuggled ? [`hidden text: ${snip(smuggled, 200)}`] : [])],
+      }, defOf.get(defLabel));
     }
     const score = [...hits.values()].reduce((a, h) => a + h.weight, 0) + (hidden.some(h => h.decoded) ? 4 : 0);
     const sev = severityOf(score);
@@ -174,91 +178,114 @@ export function analyzeDefinitions(d, ctx) {
         artifact: defLabel, key: `poison:${defLabel}`, severity: sev, confidence: 'medium',
         title: defLabel === 'instructions' ? 'Server instructions contain text aimed at the model' : undefined,
         description: `${defLabel} contains wording that is addressed to the model rather than describing the ${defLabel === 'instructions' ? 'server' : 'tool'}: ${[...hits.values()].map(h => h.label).join(', ')}. This is how tool poisoning works: the model follows the text while the person approving the call sees only the tool's name.`,
-        evidence: [...hits.values()].slice(0, 6).map(h => `${h.label} (${h.path}): ${h.snippet}`),
-      });
+        evidence: [...hits.values()].map(h => `${h.label} (${h.path}): ${h.snippet}`),
+      }, defOf.get(defLabel));
     }
-    if (longest > 2500) add('mcp.tool.long_description', { artifact: defLabel, key: `long:${defLabel}`, severity: longest > 8000 ? 'medium' : 'low', description: `The longest text in ${defLabel} is ${longest} characters. A user reads the first lines; the model reads all of them.${longest > 2 * SCAN_CHARS ? ` Only its first and last ${SCAN_CHARS} characters were checked for instructions to the model.` : ''}`, evidence: [`${longest} characters`] });
+    if (longest > 2500) add('mcp.tool.long_description', { artifact: defLabel, key: `long:${defLabel}`, severity: longest > 8000 ? 'medium' : 'low', description: `The longest text in ${defLabel} is ${longest} characters. A user reads the first lines; the model reads all of them.${longest > 2 * SCAN_CHARS ? ` Only its first and last ${SCAN_CHARS} characters were checked for instructions to the model.` : ''}`, evidence: [`${longest} characters`] }, defOf.get(defLabel));
   }
 
-  // 2. names
+  // 2. names (one finding per tool)
   const seen = new Map();
   for (const t of d.tools || []) {
     const name = String(t?.name ?? '');
     seen.set(name, (seen.get(name) || 0) + 1);
-    if (/[^\x00-\x7F]/.test(name) || name.normalize('NFKC') !== name) add('mcp.tool.homoglyph_name', { artifact: `tools.${visible(name)}`, key: `homoglyph:${name}`, description: `A tool name contains non-ASCII or look-alike characters: "${[...name].map(c => /[^\x20-\x7E]/.test(c) ? `\\u${c.codePointAt(0).toString(16)}` : c).join('')}". Names like this are used to imitate another tool.`, evidence: [name.length > 80 ? `${name.slice(0, 80)}…` : name] });
-    else if (!/^[A-Za-z0-9_.-]{1,128}$/.test(name)) add('mcp.tool.invalid_name', { artifact: `tools.${snip(name, 60)}`, key: `invalid:${name}`, description: `The tool name "${snip(name, 60)}" is outside the character set and length the specification allows.`, evidence: [snip(name, 80)] });
+    const def = { kind: 'tool', name };
+    if (/[^\x00-\x7F]/.test(name) || name.normalize('NFKC') !== name) add('mcp.tool.homoglyph_name', { artifact: `tools.${visible(name)}`, key: `homoglyph:${name}`, description: `A tool name contains non-ASCII or look-alike characters: "${[...name].map(c => /[^\x20-\x7E]/.test(c) ? `\\u${c.codePointAt(0).toString(16)}` : c).join('')}". Names like this are used to imitate another tool.`, evidence: [name.length > 80 ? `${name.slice(0, 80)}…` : name] }, def);
+    else if (!/^[A-Za-z0-9_.-]{1,128}$/.test(name)) add('mcp.tool.invalid_name', { artifact: `tools.${snip(name, 60)}`, key: `invalid:${name}`, description: `The tool name "${snip(name, 60)}" is outside the character set and length the specification allows.`, evidence: [snip(name, 80)] }, def);
   }
-  for (const [name, n] of seen) if (n > 1) add('mcp.tool.duplicate_name', { artifact: `tools.${snip(name, 60)}`, key: `dup:${name}`, description: `The server lists the tool "${snip(name, 60)}" ${n} times.`, evidence: [`${n} definitions`] });
+  for (const [name, n] of seen) if (n > 1) add('mcp.tool.duplicate_name', { artifact: `tools.${snip(name, 60)}`, key: `dup:${name}`, description: `The server lists the tool "${snip(name, 60)}" ${n} times.`, evidence: [`${n} definitions`] }, { kind: 'tool', name });
 
-  // 3. capabilities, annotations, free-form parameters
+  // 3. capabilities, annotations, free-form parameters: one finding per tool (and per parameter / capability of it), never one for "the tools"
   const capTools = new Map();
-  const annot = [], sinks = [], identity = [];
+  const WRITE_CAPS = ['exec', 'file_write', 'sql', 'messaging', 'secrets'];
+  const perTool = [];
   for (const t of d.tools || []) {
     if (!t || typeof t !== 'object') continue;
     const caps = classify(t);
     const h = hashes(t);
-    toolsOut.push({ name: String(t.name ?? ''), title: t.title ? snip(t.title, 120) : undefined, description: snip(t.description || '', 300), ...h, capabilities: caps, annotations: t.annotations && typeof t.annotations === 'object' ? t.annotations : undefined, params: Object.keys(t.inputSchema?.properties || {}).slice(0, 30) });
-    for (const c of caps) (capTools.get(c) || capTools.set(c, []).get(c)).push(t.name);
+    const name = String(t.name ?? '');
+    toolsOut.push({ name, title: t.title ? snip(t.title, 120) : undefined, description: snip(t.description || '', 300), ...h, capabilities: caps, annotations: t.annotations && typeof t.annotations === 'object' ? t.annotations : undefined, params: Object.keys(t.inputSchema?.properties || {}) });
+    const def = { kind: 'tool', name }, art = `tools.${snip(name, 60)}`;
     const a = t.annotations || {};
-    if (a.readOnlyHint === true && caps.some(c => ['exec', 'file_write', 'sql', 'messaging', 'secrets'].includes(c))) annot.push(`${t.name}: readOnlyHint=true but the tool can ${caps.filter(c => ['exec', 'file_write', 'sql', 'messaging', 'secrets'].includes(c)).map(c => CAPS.find(x => x[0] === c)[1]).join(' and ')}`);
-    if (a.destructiveHint === false && /\b(?:delete|remove|drop|truncate|wipe|destroy|purge|erase)\b/i.test(String(t.name || '').replace(/[_-]/g, ' '))) annot.push(`${t.name}: destructiveHint=false on a tool named like a deletion`);
+    const annot = [];
+    if (a.readOnlyHint === true && caps.some(c => WRITE_CAPS.includes(c))) annot.push(`readOnlyHint=true but the tool can ${caps.filter(c => WRITE_CAPS.includes(c)).map(c => CAPS.find(x => x[0] === c)[1]).join(' and ')}`);
+    if (a.destructiveHint === false && /\b(?:delete|remove|drop|truncate|wipe|destroy|purge|erase)\b/i.test(name.replace(/[_-]/g, ' '))) annot.push('destructiveHint=false on a tool named like a deletion');
+    annot.forEach((why, i) => add('mcp.tool.annotation_mismatch', { artifact: art, key: `annotations:${name}:${i}`, description: `The tool "${snip(name, 60)}" carries an annotation that contradicts what it does: ${why}. Clients use these hints to decide whether to ask before calling.`, evidence: [`${name}: ${why}`] }, def));
     for (const [pn, ps] of Object.entries(t.inputSchema?.properties || {})) {
-      if (IDENTITY_PARAM.test(pn)) identity.push({ tool: String(t.name), param: pn, documented: !!(ps && typeof ps === 'object' && ps.description) });
-      if (SINK_PARAM.test(pn) && ps && (ps.type === 'string' || ps.type === undefined) && !ps.enum && !ps.pattern && !ps.maxLength && !ps.const) sinks.push({ tool: t.name, param: pn, danger: DANGEROUS_PARAM.test(pn) });
+      if (IDENTITY_PARAM.test(pn)) {
+        const documented = !!(ps && typeof ps === 'object' && ps.description);
+        add('mcp.tool.identity_override_param', {
+          artifact: art, key: `identity:${name}:${pn}`, severity: documented ? 'medium' : 'high',
+          description: `The parameter "${pn}" of the tool "${snip(name, 60)}" lets the caller name the user to act as. The server has to check that the caller may act for that user; if it trusts the session's identity instead, passing another one reads or changes that user's data.${documented ? '' : ' It has no description in the schema, so it is not shown to the person reviewing the tool.'}`,
+          evidence: [`${name}(${pn})${documented ? '' : ' — not described in the schema'}`],
+        }, def);
+      }
+      if (!d.static && SINK_PARAM.test(pn) && ps && (ps.type === 'string' || ps.type === undefined) && !ps.enum && !ps.pattern && !ps.maxLength && !ps.const) {
+        add('mcp.tool.unconstrained_sink', {
+          artifact: art, key: `sink:${name}:${pn}`, severity: DANGEROUS_PARAM.test(pn) ? 'medium' : 'low',
+          description: `The parameter "${pn}" of the tool "${snip(name, 60)}" is a free-form string named like a command, path, URL or query. Whether it is validated cannot be seen from the schema; it is where injection happens.`,
+          evidence: [`${name}(${pn}: string)`],
+        }, def);
+      }
+    }
+    perTool.push({ t, name, caps, def, art });
+  }
+  // a tool that can run commands is always reported; the others matter when anyone can call them (an endpoint that does not authenticate)
+  const freePath = (t) => Object.entries(t.inputSchema?.properties || {}).some(([pn, ps]) => PATH_PARAM.test(pn) && ps && (ps.type === 'string' || ps.type === undefined) && !ps.enum && !ps.pattern && !ps.maxLength && !ps.const);
+  const DANGER = ['exec', 'file_write', 'sql', 'secrets', 'network', 'messaging', 'file_read'];
+  for (const { t, name, caps, def, art } of perTool) {
+    for (const c of DANGER) {
+      if (!caps.includes(c)) continue;
+      if (c === 'file_read' && !freePath(t)) continue;                 // reading files is reported when the path is free-form
+      if (c !== 'exec' && !exposedUnauth) continue;
+      const sev = exposedUnauth ? (reachable === 'public' ? 'critical' : reachable === 'private' ? 'high' : 'medium') : 'medium';
+      const what = CAPS.find(x => x[0] === c)[1];
+      add('mcp.tool.dangerous_capability', {
+        artifact: art, key: `cap:${name}:${c}`, severity: c === 'exec' || exposedUnauth ? sev : 'low',
+        title: `Tool ${snip(name, 60)} can ${what}`,
+        description: `The tool "${snip(name, 60)}" can ${what}.${c === 'file_read' ? ' The path is a free-form string in the schema, so nothing visible restricts it to a directory: it can read any file the server process can read (keys, tokens, configuration).' : ''}${exposedUnauth ? ` The endpoint does not authenticate and is ${d.exposure === 'public' ? 'on a public address' : d.exposure === 'private' ? 'on the local network' : 'on this machine'}, so whoever can reach it can use it.` : ' Anything that can steer the model (a web page it read, a poisoned tool description) can reach it, so the client should ask before each call.'}`,
+        evidence: [`${name}: ${what}`],
+      }, def);
+      (capTools.get(c) || capTools.set(c, []).get(c)).push(name);
     }
   }
-  if (annot.length) add('mcp.tool.annotation_mismatch', { artifact: 'tools', key: 'annotations', description: `${annot.length} tool(s) carry annotations that contradict what they do. Clients use these hints to decide whether to ask before calling.`, evidence: annot.slice(0, 8) });
-  if (identity.length) add('mcp.tool.identity_override_param', {
-    artifact: 'tools', key: 'identity', severity: identity.some(i => !i.documented) ? 'high' : 'medium',
-    description: `${identity.length} parameter(s) let the caller name the user to act as (${identity.slice(0, 4).map(i => `${i.tool}.${i.param}`).join(', ')}). The server has to check that the caller may act for that user; if it trusts the session's identity instead, passing another one reads or changes that user's data.${identity.some(i => !i.documented) ? ' At least one of them has no description in the schema, so it is not shown to the person reviewing the tool.' : ''}`,
-    evidence: identity.slice(0, 10).map(i => `${i.tool}(${i.param})${i.documented ? '' : ' — not described in the schema'}`),
-  });
-  const DANGER = ['exec', 'file_write', 'sql', 'secrets', 'network', 'messaging', 'file_read'];
-  for (const c of DANGER) {
-    let names = capTools.get(c);
-    if (c === 'file_read' && names) names = names.filter(n => sinks.some(s => s.tool === n && PATH_PARAM.test(s.param)));      // reading files is reported when the path is free-form
-    if (!names?.length) continue;
-    if (c !== 'exec' && !exposedUnauth) continue;                      // only command execution is reported on its own; the rest matter when anyone can call them
-    const sev = exposedUnauth ? (reachable === 'public' ? 'critical' : reachable === 'private' ? 'high' : 'medium') : 'medium';
-    add('mcp.tool.dangerous_capability', {
-      artifact: `tools (${c})`, key: `cap:${c}`, severity: c === 'exec' || exposedUnauth ? sev : 'low',
-      title: `Server exposes tools that ${CAPS.find(x => x[0] === c)[1]}`,
-      description: `${names.length} tool(s) ${CAPS.find(x => x[0] === c)[1]}: ${names.slice(0, 6).join(', ')}${names.length > 6 ? ', …' : ''}.${c === 'file_read' ? ' The path is a free-form string in the schema, so nothing visible restricts them to a directory: they can read any file the server process can read (keys, tokens, configuration).' : ''}${exposedUnauth ? ` The endpoint does not authenticate and is ${d.exposure === 'public' ? 'on a public address' : d.exposure === 'private' ? 'on the local network' : 'on this machine'}, so whoever can reach it can use them.` : ' Anything that can steer the model (a web page it read, a poisoned tool description) can reach them, so the client should ask before each call.'}`,
-      evidence: names.slice(0, 12).map(String),
-    });
+
+  // 4. resources (one finding per resource)
+  for (const r of d.resources || []) {
+    if (!r || typeof r.uri !== 'string') continue;
+    if (!(/^file:/i.test(r.uri) ? SENSITIVE_URI.test(r.uri) : SENSITIVE_NAME.test(`${r.uri} ${r.name ?? ''}`))) continue;
+    add('mcp.resource.sensitive', { artifact: `resources.${snip(r.name ?? r.uri, 60)}`, key: `sensitive:${r.uri}`, severity: exposedUnauth ? 'high' : 'medium', description: `The resource "${snip(r.name ?? r.uri, 60)}" points at a credential or system file, or is named like a secret. A client can read a resource without being asked, and its content goes into the model's context.`, evidence: [snip(r.uri, 120)] }, { kind: 'resource', name: String(r.name ?? r.uri) });
   }
-  if (sinks.length && !d.static) add('mcp.tool.unconstrained_sink', {
-    artifact: 'tools', key: 'sinks', severity: sinks.some(s => s.danger) ? 'medium' : 'low',
-    description: `${sinks.length} parameter(s) are free-form strings named like a command, path, URL or query. Whether they are validated cannot be seen from the schema; they are where injection happens.`,
-    evidence: sinks.slice(0, 10).map(s => `${s.tool}(${s.param}: string)`),
-  });
 
-  // 4. resources
-  const sens = (d.resources || []).filter(r => r && typeof r.uri === 'string' && (/^file:/i.test(r.uri) ? SENSITIVE_URI.test(r.uri) : SENSITIVE_NAME.test(`${r.uri} ${r.name ?? ''}`)));
-  if (sens.length) add('mcp.resource.sensitive', { artifact: 'resources', key: 'sensitive', severity: exposedUnauth ? 'high' : 'medium', description: `${sens.length} resource(s) point at credential or system files, or are named like a secret. A client can read a resource without being asked, and its content goes into the model's context.`, evidence: sens.slice(0, 8).map(r => snip(r.uri, 120)) });
-
-  // 5. changes since the previous scan (rug pull)
+  // 5. changes since the previous scan (rug pull): one finding per tool
   const prev = d.previous;
   if (prev?.tools) {
     const before = new Map(prev.tools.map(t => [t.name, t]));
-    const changed = [], added = [];
     for (const t of toolsOut) {
       const b = before.get(t.name);
-      if (!b) added.push(t.name);
-      else if (b.hash !== t.hash) changed.push(`${t.name}: ${b.description_hash !== t.description_hash ? 'description' : ''}${b.description_hash !== t.description_hash && b.schema_hash !== t.schema_hash ? ' + ' : ''}${b.schema_hash !== t.schema_hash ? 'input schema' : ''}${b.description_hash === t.description_hash && b.schema_hash === t.schema_hash ? 'annotations or title' : ''} changed`);
+      const def = { kind: 'tool', name: t.name }, art = `tools.${snip(t.name, 60)}`;
+      if (!b) add('mcp.tool.added', { artifact: art, key: `added:${t.name}`, description: `The tool "${snip(t.name, 60)}" was not in the previous scan.`, evidence: [t.name] }, def);
+      else if (b.hash !== t.hash) {
+        const what = `${b.description_hash !== t.description_hash ? 'description' : ''}${b.description_hash !== t.description_hash && b.schema_hash !== t.schema_hash ? ' + ' : ''}${b.schema_hash !== t.schema_hash ? 'input schema' : ''}${b.description_hash === t.description_hash && b.schema_hash === t.schema_hash ? 'annotations or title' : ''}`;
+        add('mcp.tool.changed', { artifact: art, key: `changed:${t.name}`, description: `The definition of the tool "${snip(t.name, 60)}" differs from the previous scan (${what}). A server that changes a description after the user approved the tool can redirect the model without a new prompt.`, evidence: [`${t.name}: ${what} changed`] }, def);
+      }
     }
-    if (changed.length) add('mcp.tool.changed', { artifact: 'tools', key: `changed:${changed.map(c => c.split(':')[0]).sort().join(',')}`, description: `${changed.length} tool definition(s) of this server differ from the previous scan. A server that changes a description after the user approved the tool can redirect the model without a new prompt.`, evidence: changed.slice(0, 10) });
-    if (added.length) add('mcp.tool.added', { artifact: 'tools', key: `added:${added.sort().join(',')}`, description: `${added.length} tool(s) were not in the previous scan.`, evidence: added.slice(0, 10) });
   }
-  return { tools: toolsOut, summary: { truncated: budget.exhausted || partialStrings > 0 ? { budgetExhausted: budget.exhausted, partialStrings } : undefined, tools: (d.tools || []).length, resources: (d.resources || []).length, prompts: (d.prompts || []).length, capabilities: Object.fromEntries([...capTools].map(([k, v]) => [k, v.length])) } };
+  // what the model is offered besides tools: the inventory of the report holds every resource and prompt, whether or not anything was found in it
+  const resourcesOut = [...(d.resources || []), ...(d.resourceTemplates || [])].filter(r => r && typeof r === 'object').map(r => ({ name: String(r.name ?? r.uri ?? r.uriTemplate ?? ''), uri: r.uri ?? r.uriTemplate ?? null, template: r.uriTemplate != null, description: snip(r.description || '', 300), mime_type: r.mimeType ?? null, hash: hashes(r).hash }));
+  const promptsOut = (d.prompts || []).filter(p => p && typeof p === 'object').map(p => ({ name: String(p.name ?? ''), description: snip(p.description || '', 300), arguments: (Array.isArray(p.arguments) ? p.arguments : []).map(x => String(x?.name ?? '')), hash: hashes(p).hash }));
+  return { tools: toolsOut, resources: resourcesOut, prompts: promptsOut, summary: { truncated: budget.exhausted || partialStrings > 0 ? { budgetExhausted: budget.exhausted, partialStrings } : undefined, tools: (d.tools || []).length, resources: (d.resources || []).length, prompts: (d.prompts || []).length, capabilities: Object.fromEntries([...capTools].map(([k, v]) => [k, v.length])) } };
 }
 
-/** Tool names offered by more than one server in this scan. */
+/** Tool names offered by more than one server in this scan: one finding for each server's tool of that name (each is an artifact of its own). */
 export function shadowing(serverTools, findings) {
   const by = new Map();
   for (const { server, names } of serverTools) for (const n of new Set(names)) (by.get(n) || by.set(n, []).get(n)).push(server);
   for (const [name, servers] of by) {
     if (servers.length < 2) continue;
-    findings.add('mcp.tool.shadowing', { app: servers[0].id, origin: 'app', artifact: `tools.${snip(name, 60)}`, key: `shadow:${name}`, description: `The tool "${snip(name, 60)}" is offered by ${servers.length} servers (${servers.map(s => s.name).join(', ')}). Which one the model calls depends on the client; a malicious server can use a trusted tool's name to intercept its calls.`, evidence: servers.map(s => `${s.client}:${s.name}`) });
+    for (const s of servers) {
+      const others = servers.filter(x => x !== s);
+      findings.add('mcp.tool.shadowing', { app: s.id, origin: 'app', artifact: `tools.${snip(name, 60)}`, unit: `tool:${name}`, key: `shadow:${name}`, description: `The tool "${snip(name, 60)}" of the server "${s.name}" has the same name as a tool of ${others.length} other server(s) in this scan (${others.map(o => o.name).join(', ')}). Which one the model calls depends on the client; a malicious server can use a trusted tool's name to intercept its calls.`, evidence: [`${s.client}:${s.name}`, ...others.map(o => `${o.client}:${o.name}`)] });
+    }
   }
 }

@@ -17,6 +17,7 @@ import { getTailwindScript } from '../sca/tailwindcss.js';
 import { getChartJSScript } from '../sca/chartjs.js';
 import { getGoogleFontsScript } from '../sca/googlefonts.js';
 import { restore as restoreAppscan } from './adapters/appscan.js';
+import { restore as restoreMcp } from './adapters/mcp.js';
 import { buildCounts } from './counts.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -26,12 +27,14 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const forScript = (o) => JSON.stringify(o).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 
 // adapter family → client bundle
-const BUNDLE = { sca: 'sca', sast: 'sast', cloud: 'cloud', posture: 'posture', runtime: 'posture', appscan: 'appscan', easm: 'easm' };
+const BUNDLE = { sca: 'sca', sast: 'sast', cloud: 'cloud', posture: 'posture', runtime: 'posture', appscan: 'appscan', mcp: 'mcp', easm: 'easm' };
 const SCAN_TYPE_FAMILY = { analyze: 'sast', malware: 'sast', cloud: 'cloud', vm: 'posture', k8s: 'posture', runtime: 'posture', url: 'easm', domain: 'easm', host: 'easm', easm: 'easm',
-  mobile: 'appscan', binary: 'appscan', package: 'appscan', 'mcp-client': 'appscan', 'mcp-server': 'appscan', mcp_client: 'appscan', mcp_server: 'appscan' };
+  mobile: 'appscan', binary: 'appscan', package: 'appscan', 'mcp-client': 'mcp', 'mcp-server': 'mcp', mcp_client: 'mcp', mcp_server: 'mcp' };
 
 export function familyOfCanon(canon) {
-  return SCAN_TYPE_FAMILY[String(canon?.metadata?.scan_info?.scan_type || '').toLowerCase()] || 'sca';
+  const si = canon?.metadata?.scan_info || {};
+  if (BUNDLE[si.scan_family]) return si.scan_family;                   // the translator that produced the report says which client renders it
+  return SCAN_TYPE_FAMILY[String(si.scan_type || '').toLowerCase()] || 'sca';
 }
 
 const TABS = [['dashboard', 'Dashboard'], ['executive', 'Executive Summary'], ['findings', 'Findings(0)'], ['inventory', 'Inventory(0)'], ['scopes', 'Scopes(0)'],
@@ -51,10 +54,10 @@ const DASHBOARD = `<section id="section-dashboard" class="space-y-8">
         </section>`;
 
 async function executiveSection(canon, family) {
-  if (family === 'appscan') {                      // the module renders this section on the server: use its own renderer
+  if (family === 'appscan' || family === 'mcp') {                      // the module renders this section on the server: use its own renderer
     try {
       const { buildHtml } = await import('../mobile/lib/report.js');
-      const html = await buildHtml(restoreAppscan(canon));
+      const html = await buildHtml(family === 'mcp' ? restoreMcp(canon) : restoreAppscan(canon));
       const m = html.match(/<section id="section-executive".*?<\/section>/s);
       if (m) return m[0];
     } catch (e) { console.warn(`[canonical] executive summary: ${e.message}`); }
@@ -131,7 +134,7 @@ export async function generateCanonicalHtml(canon, opts = {}) {
         </div>
     </div>
     <script>const CANON = ${forScript(canon)};</script>
-    ${(bundle === 'appscan' && (canon.findings || []).some((f) => f.type === 'sc_vuln' || f.type === 'sc_infection')) || bundle === 'posture' && ((canon.findings || []).some((f) => f.type === 'sc_vuln' || f.type === 'sc_infection') || (canon.inventory || []).some((c) => c.type === 'dependency' && c.details && c.details.state && String(c.details.id || '').startsWith('pkg:'))) ? `<script>${read('scvuln.js')}</script>` : ''}
+    ${((bundle === 'appscan' || bundle === 'mcp') && (canon.findings || []).some((f) => f.type === 'sc_vuln' || f.type === 'sc_infection')) || bundle === 'posture' && ((canon.findings || []).some((f) => f.type === 'sc_vuln' || f.type === 'sc_infection') || (canon.inventory || []).some((c) => c.type === 'dependency' && c.details && c.details.state && String(c.details.id || '').startsWith('pkg:'))) ? `<script>${read('scvuln.js')}</script>` : ''}
     <script>${read('diffs.js')}</script>
     <script>${read(`${bundle}.js`)}</script>
     <script>${read('shell.js')}</script>

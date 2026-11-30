@@ -62,6 +62,8 @@ export const isBroadPath = (p, home) => {
   return s === '/' || s === home.replace(/\\/g, '/') || /^\/(?:home|Users)$/.test(s) || /^[A-Za-z]:$/.test(s) || /^[A-Za-z]:\/(?:Users)?$/.test(s) || p === '~' || /^\$\{?HOME\}?$/.test(p);
 };
 
+const FILE_MODE_SEEN = new WeakMap();   // findings → config files already reported (one finding per file, not one per server in it)
+
 /** @param {object} ctx {findings, notes, home, log} */
 export function checkServerConfig(server, launch, ctx) {
   const { findings, home = os.homedir(), groups = null } = ctx;
@@ -80,7 +82,8 @@ export function checkServerConfig(server, launch, ctx) {
       if (!c) return;
       secretCount++;
       add('mcp.config.hardcoded_secret', {
-        title: `Credential written in plain text in an MCP configuration: ${c.title}`, artifact: where, key: `${kind}:${name}`,
+        unit: `${kind === 'environment variable' ? 'env' : kind}:${name}`,
+        title: `Credential written in plain text in an MCP configuration: ${c.title}`, artifact: `${where} → ${kind} ${name}`, key: `${kind}:${name}`,
         confidence: c.vendor ? 'high' : 'medium',
         description: `The ${kind} ${name} of the server "${server.name}" holds a literal credential in ${server.file}. Anyone who can read the file, a backup of it, or a repository it is committed to has the credential.${server.scope === 'project' ? ' This is a project-scoped file, so it is probably committed.' : ''}`,
         evidence: [c.evidence],
@@ -96,10 +99,13 @@ export function checkServerConfig(server, launch, ctx) {
     }
     if (server.url) {
       const found = urlCredentials(server.url);
-      if (found.length) { secretCount++; add('mcp.config.secret_in_url', { artifact: where, key: 'url', description: `The URL of the server "${server.name}" carries a credential (${found.length} found). ${server.url.split('?')[0]}`, evidence: found }); }
+      if (found.length) secretCount++;
+      found.forEach((ev, i) => add('mcp.config.secret_in_url', { unit: `url:${server.name}`, artifact: `${where} → url ${ev.split('=')[0].split(' ')[0]}`, key: `url:${i}:${ev.split('=')[0]}`, description: `The URL of the server "${server.name}" carries a credential (${ev.split('=')[0]}). ${server.url.split('?')[0]}`, evidence: [ev] }));
     }
     if (secretCount && server.fileMode != null && (server.fileMode & 0o044) && server.scope !== 'project') {
-      findings.add('mcp.config.file_permissions', { app: `file:${server.file}`, origin: 'app', artifact: server.file, key: `mode:${server.file}`, severity: (server.fileMode & 0o004) ? 'medium' : 'low', description: `${server.file} holds literal credentials (for example in the server "${server.name}") and has mode ${server.fileMode.toString(8).padStart(3, '0')}: it can be read by ${(server.fileMode & 0o004) ? 'every user on the machine' : 'the owner\'s group'}.`, evidence: [`mode ${server.fileMode.toString(8).padStart(3, '0')}`] });
+      const seenFiles = FILE_MODE_SEEN.get(findings) || FILE_MODE_SEEN.set(findings, new Set()).get(findings);
+      if (!seenFiles.has(server.file)) { seenFiles.add(server.file);
+      add('mcp.config.file_permissions', { unit: `file:${server.file}`, artifact: server.file, key: `mode:${server.file}`, severity: (server.fileMode & 0o004) ? 'medium' : 'low', description: `${server.file} holds literal credentials (for example in the server "${server.name}") and has mode ${server.fileMode.toString(8).padStart(3, '0')}: it can be read by ${(server.fileMode & 0o004) ? 'every user on the machine' : 'the owner\'s group'}.`, evidence: [`mode ${server.fileMode.toString(8).padStart(3, '0')}`] }); }
     }
 
     // ── approval ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -107,10 +113,15 @@ export function checkServerConfig(server, launch, ctx) {
       const list = Array.isArray(server.autoApprove) ? server.autoApprove.map(String) : [];
       const wildcard = server.autoApprove === true || server.trust || list.some(t => t === '*' || t === 'all');
       const risky = list.filter(t => /exec|shell|bash|command|run|eval|write|delete|remove|edit|move|create|sql|query/i.test(t));
-      add('mcp.config.auto_approve', {
-        artifact: where, key: 'auto_approve', severity: wildcard || risky.length ? 'high' : 'medium',
-        description: wildcard ? `The server "${server.name}" is configured so that every tool call is approved without asking (${server.trust ? 'trust: true' : 'wildcard auto-approve'}).` : `${list.length} tool(s) of the server "${server.name}" are approved without asking${risky.length ? `, including ones that look like they run commands or change data (${risky.slice(0, 5).join(', ')})` : ''}.`,
-        evidence: wildcard ? [server.trust ? 'trust: true' : 'auto-approve: *'] : list.slice(0, 20),
+      if (wildcard) add('mcp.config.auto_approve', {
+        unit: `approval:*`, artifact: `${where} → approval`, key: 'auto_approve:*', severity: 'high',
+        description: `The server "${server.name}" is configured so that every tool call is approved without asking (${server.trust ? 'trust: true' : 'wildcard auto-approve'}).`,
+        evidence: [server.trust ? 'trust: true' : 'auto-approve: *'],
+      });
+      else for (const t of list) add('mcp.config.auto_approve', {
+        unit: `approval:${t}`, artifact: `${where} → approval ${t}`, key: `auto_approve:${t}`, severity: risky.includes(t) ? 'high' : 'medium',
+        description: `The tool "${t}" of the server "${server.name}" is approved without asking${risky.includes(t) ? ', and its name looks like it runs commands or changes data' : ''}.`,
+        evidence: [t],
       });
     }
   }
@@ -121,7 +132,7 @@ export function checkServerConfig(server, launch, ctx) {
       let u; try { u = new URL(server.url); } catch { u = null; }
       if (u && u.protocol === 'http:' && !isLoopbackHost(u.hostname)) {
         const authed = Object.keys(server.headers).some(h => /^(?:authorization|x-api-key|api-key|cookie)$/i.test(h));
-        add('mcp.remote.cleartext', { artifact: server.url, key: `cleartext:${server.url}`, severity: authed ? 'critical' : 'high', description: `The server "${server.name}" is declared with the plain-HTTP URL ${u.origin}${u.pathname}.${authed ? ' The configuration also sends credentials in its headers, so they cross the network unencrypted.' : ''}`, evidence: [`${u.protocol}//${u.host}`] });
+        add('mcp.remote.cleartext', { unit: `url:${server.name}`, artifact: server.url, key: `cleartext:${server.url}`, severity: authed ? 'critical' : 'high', description: `The server "${server.name}" is declared with the plain-HTTP URL ${u.origin}${u.pathname}.${authed ? ' The configuration also sends credentials in its headers, so they cross the network unencrypted.' : ''}`, evidence: [`${u.protocol}//${u.host}`] });
       }
     }
     return;
@@ -132,17 +143,18 @@ export function checkServerConfig(server, launch, ctx) {
     const line = launch.wrapper ? launch.wrapper.inner : launch.commandLine;
     const analysis = analyzeCommand(launch.commandLine);
     const sig = id => analysis.signals.get(id);
-    if (sig('download_exec')) add('mcp.launch.download_exec', { artifact: where, key: 'download_exec', description: `The command that starts the server "${server.name}" ${sig('download_exec').detail}. Whatever the remote host serves at that moment runs with the client's privileges, and nothing about it is pinned or reviewed.`, evidence: sig('download_exec').commands });
-    if (sig('obfuscated_inline')) add('mcp.launch.obfuscated', { artifact: where, key: 'obfuscated', description: `The command that starts the server "${server.name}" ${sig('obfuscated_inline').detail}.`, evidence: sig('obfuscated_inline').commands });
+    const cmdUnit = `command:${server.name}`;
+    if (sig('download_exec')) sig('download_exec').commands.forEach((c, i) => add('mcp.launch.download_exec', { unit: cmdUnit, artifact: `${where} → command`, key: `download_exec:${i}:${c}`, description: `The command that starts the server "${server.name}" ${sig('download_exec').detail}. Whatever the remote host serves at that moment runs with the client's privileges, and nothing about it is pinned or reviewed.`, evidence: [c] }));
+    if (sig('obfuscated_inline')) sig('obfuscated_inline').commands.forEach((c, i) => add('mcp.launch.obfuscated', { unit: cmdUnit, artifact: `${where} → command`, key: `obfuscated:${i}:${c}`, description: `The command that starts the server "${server.name}" ${sig('obfuscated_inline').detail}.`, evidence: [c] }));
     for (const [id, sev] of [['reverse_shell', 'critical'], ['crypto_mining', 'critical'], ['persistence', 'high'], ['destructive', 'high'], ['credential_access', 'medium'], ['privilege', 'medium']]) {
       const s = sig(id);
       // the rule's type is `mal`; a command that only asks for more privileges (sudo, chmod +s) is a setting to review, not hostile code
-      if (s) add('mcp.launch.suspicious_command', { artifact: where, key: id, severity: sev, ...(id === 'privilege' ? { finding_type: TYPES.MISCONFIG } : {}), title: `Server command ${s.detail}`, description: `The command that starts the server "${server.name}" ${s.detail}.`, evidence: s.commands });
+      if (s) s.commands.forEach((c, i) => add('mcp.launch.suspicious_command', { unit: cmdUnit, artifact: `${where} → command`, key: `${id}:${i}:${c}`, severity: sev, ...(id === 'privilege' ? { finding_type: TYPES.MISCONFIG } : {}), title: `Server command ${s.detail}`, description: `The command that starts the server "${server.name}" ${s.detail}.`, evidence: [c] }));
     }
-    if (launch.privilegedPrefix && !sig('privilege')) add('mcp.launch.suspicious_command', { artifact: where, key: 'sudo', severity: 'medium', finding_type: TYPES.MISCONFIG, title: 'Server is started with elevated privileges', description: `The server "${server.name}" is started through sudo/doas, so a tool call that is steered by a poisoned prompt runs as root.`, evidence: [snippet(launch.commandLine)] });
+    if (launch.privilegedPrefix && !sig('privilege')) add('mcp.launch.suspicious_command', { unit: cmdUnit, artifact: `${where} → command`, key: 'sudo', severity: 'medium', finding_type: TYPES.MISCONFIG, title: 'Server is started with elevated privileges', description: `The server "${server.name}" is started through sudo/doas, so a tool call that is steered by a poisoned prompt runs as root.`, evidence: [snippet(launch.commandLine)] });
     if (launch.wrapper) {
       add('mcp.launch.shell_wrapper', {
-        artifact: where, key: 'shell_wrapper', severity: launch.wrapper.complex ? 'medium' : 'low',
+        unit: cmdUnit, artifact: `${where} → command`, key: 'shell_wrapper', severity: launch.wrapper.complex ? 'medium' : 'low',
         description: `The server "${server.name}" is started through ${launch.wrapper.kind}.${launch.wrapper.complex ? ' The string contains shell syntax (pipes, substitutions, variables or command separators), so what runs depends on how the shell expands it.' : ' The string is a plain command; on Windows this wrapper is common for launchers such as npx.'}`,
         evidence: [snippet(launch.wrapper.inner)],
       });
@@ -154,13 +166,13 @@ export function checkServerConfig(server, launch, ctx) {
       const label = `${p.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${p.name}`;
       if (p.source === 'registry' && p.pinClass !== 'exact') {
         add('mcp.launch.unpinned', {
-          artifact: where, key: `unpinned:${p.name}`, severity: p.pinClass === 'range' ? 'low' : 'medium',
+          unit: `package:${p.name}`, artifact: `${where} → ${label}`, key: `unpinned:${p.name}`, severity: p.pinClass === 'range' ? 'low' : 'medium',
           description: `${launch.runner} fetches the ${label}${p.pinClass === 'range' ? ` within the range "${p.spec}"` : p.pinClass === 'tag' ? ` by the moving tag in "${p.spec}"` : ' with no version'} when the server "${server.name}" starts${p.autoInstall ? ' (and installs it without asking)' : ''}, so a new or compromised release is run on the next start.`,
           evidence: [p.spec],
         });
       } else if (p.source === 'git' || p.source === 'url') {
         if (p.pinClass !== 'commit' || p.insecure) add('mcp.launch.non_registry', {
-          artifact: where, key: `non_registry:${p.spec}`, severity: p.insecure ? 'high' : 'medium',
+          unit: `package:${p.name || p.spec}`, artifact: `${where} → ${label}`, key: `non_registry:${p.spec}`, severity: p.insecure ? 'high' : 'medium',
           description: `The server "${server.name}" runs a package from ${p.source === 'git' ? 'a git repository' : 'a URL'}${p.pinClass === 'commit' ? '' : ' that is not pinned to a commit'}${p.insecure ? ' over an unencrypted connection' : ''}.`,
           evidence: [snippet(p.spec)],
         });
@@ -170,25 +182,25 @@ export function checkServerConfig(server, launch, ctx) {
     // ── container ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
     const img = launch.image;
     if (img) {
-      if (!img.digest) add('mcp.launch.docker_unpinned', { artifact: where, key: `image:${img.image}`, severity: !img.tag || img.tag === 'latest' ? 'medium' : 'low', description: `The server "${server.name}" runs the image ${img.image}${!img.tag ? ' (no tag, so :latest)' : ''} by a tag, which its publisher can move to different content.`, evidence: [img.image] });
+      if (!img.digest) add('mcp.launch.docker_unpinned', { unit: `image:${img.image}`, artifact: `${where} → image ${img.image}`, key: `image:${img.image}`, severity: !img.tag || img.tag === 'latest' ? 'medium' : 'low', description: `The server "${server.name}" runs the image ${img.image}${!img.tag ? ' (no tag, so :latest)' : ''} by a tag, which its publisher can move to different content.`, evidence: [img.image] });
       const bad = [];
       if (img.privileged) bad.push('--privileged');
       for (const c of img.capAdd) if (/^(?:ALL|SYS_ADMIN|SYS_PTRACE|NET_ADMIN|SYS_MODULE|DAC_READ_SEARCH)$/i.test(c)) bad.push(`--cap-add ${c}`);
       for (const o of img.securityOpt) if (/unconfined|systempaths=unconfined/i.test(o)) bad.push(`--security-opt ${o}`);
       for (const d of img.devices) bad.push(`--device ${d}`);
       if (img.user === 'root' || img.user === '0') bad.push('--user root');
-      if (bad.length) add('mcp.launch.docker_privileged', { artifact: where, key: 'docker_privileged', severity: img.privileged || bad.some(b => /ALL|SYS_ADMIN|unconfined|--device/.test(b)) ? 'high' : 'medium', description: `The container of the server "${server.name}" is started with ${bad.join(', ')}.`, evidence: bad });
+      for (const b of bad) add('mcp.launch.docker_privileged', { unit: `image:${img.image}`, artifact: `${where} → image ${img.image} ${b}`, key: `docker_privileged:${b}`, severity: img.privileged || /ALL|SYS_ADMIN|unconfined|--device|--privileged/.test(b) ? 'high' : 'medium', description: `The container of the server "${server.name}" is started with ${b}.`, evidence: [b] });
       const mounts = img.volumes.map(v => ({ v, why: v.source ? sensitiveMount(v.source, home) : null })).filter(m => m.why);
-      if (mounts.length) add('mcp.launch.docker_host_mount', { artifact: where, key: 'docker_mount', severity: mounts.some(m => /whole filesystem|Docker socket|credential/.test(m.why)) ? 'high' : 'medium', description: `The container of the server "${server.name}" mounts ${mounts.map(m => m.why).join(', ')} from the host${mounts.every(m => m.v.readonly) ? ' (read-only)' : ' read-write'}.`, evidence: mounts.map(m => m.v.spec) });
+      for (const m of mounts) add('mcp.launch.docker_host_mount', { unit: `mount:${m.v.spec}`, artifact: `${where} → mount ${m.v.spec}`, key: `docker_mount:${m.v.spec}`, severity: /whole filesystem|Docker socket|credential/.test(m.why) ? 'high' : 'medium', description: `The container of the server "${server.name}" mounts ${m.why} from the host${m.v.readonly ? ' (read-only)' : ' read-write'}.`, evidence: [m.v.spec] });
       const ns = [['--network', img.network, 'host'], ['--pid', img.pid, 'host'], ['--ipc', img.ipc, 'host'], ['--uts', img.uts, 'host']].filter(([, v, want]) => v === want).map(([f, v]) => `${f} ${v}`);
-      if (ns.length) add('mcp.launch.docker_host_namespace', { artifact: where, key: 'docker_ns', description: `The container of the server "${server.name}" shares the host's ${ns.map(n => n.split(' ')[0].slice(2)).join(', ')} namespace.`, evidence: ns });
+      for (const n of ns) add('mcp.launch.docker_host_namespace', { unit: `image:${img.image}`, artifact: `${where} → image ${img.image} ${n}`, key: `docker_ns:${n}`, description: `The container of the server "${server.name}" shares the host's ${n.split(' ')[0].slice(2)} namespace.`, evidence: [n] });
     }
 
     // ── filesystem server scope ───────────────────────────────────────────────────────────────────────────────────────────────
     if (launch.packages.some(p => /server-filesystem/.test(p.name)) || (img && /server-filesystem|mcp[-/]filesystem/.test(img.image))) {
       const dirs = (img ? img.containerArgs : launch.restArgs).filter(a => !a.startsWith('-'));
       const broad = dirs.filter(d => isBroadPath(d, home));
-      if (broad.length) add('mcp.launch.broad_filesystem', { artifact: where, key: 'broad_fs', description: `The filesystem server "${server.name}" is given ${broad.map(d => `"${d}"`).join(', ')}, which covers the whole disk or the home directory (SSH keys, cloud credentials, browser profiles, other projects). The model, and anything that can steer it, can read and write all of it.`, evidence: broad });
+      for (const d of broad) add('mcp.launch.broad_filesystem', { unit: `path:${d}`, artifact: `${where} → ${d}`, key: `broad_fs:${d}`, description: `The filesystem server "${server.name}" is given "${d}", which covers the whole disk or the home directory (SSH keys, cloud credentials, browser profiles, other projects). The model, and anything that can steer it, can read and write all of it.`, evidence: [d] });
     }
   }
 
@@ -205,15 +217,15 @@ export function checkServerConfig(server, launch, ctx) {
         if (st.mode & 0o002) problems.push(`${abs} is world-writable (mode ${(st.mode & 0o777).toString(8)})`);
         if ((ds.mode & 0o002) && !(ds.mode & 0o1000)) problems.push(`${dir} is world-writable without the sticky bit`);
         if (/^\/(?:tmp|var\/tmp|dev\/shm)(?:\/|$)/.test(abs)) problems.push(`${abs} is in a directory that every user can write to`);
-        if (problems.length) add('mcp.launch.writable_target', { artifact: where, key: `writable:${abs}`, description: `The server "${server.name}" runs ${abs}, which another user can replace: ${problems.join('; ')}.`, evidence: problems });
+        problems.forEach((pr, i) => add('mcp.launch.writable_target', { unit: `script:${abs}`, artifact: `${where} → ${abs}`, key: `writable:${abs}:${i}`, description: `The server "${server.name}" runs ${abs}, which another user can replace: ${pr}.`, evidence: [pr] }));
       } catch { /* a missing file is not a finding */ }
     }
     if (on('launch') && server.scope === 'project' && server.projectDir) {
       const inside = abs && (abs === server.projectDir || abs.startsWith(server.projectDir + path.sep));
-      if (inside || launch.wrapper || /^\.{1,2}[\\/]/.test(scriptPath)) add('mcp.config.project_runs_repo_code', { artifact: where, key: 'project_code', description: `The project-scoped file ${server.file} starts the server "${server.name}" from ${launch.wrapper ? 'a shell string' : `${scriptPath}, which is part of the repository`}. Opening this project in an MCP-enabled client runs that code once the server is approved — or immediately, where the client trusts project servers.`, evidence: [snippet(launch.commandLine)] });
+      if (inside || launch.wrapper || /^\.{1,2}[\\/]/.test(scriptPath)) add('mcp.config.project_runs_repo_code', { unit: `command:${server.name}`, artifact: `${where} → command`, key: 'project_code', description: `The project-scoped file ${server.file} starts the server "${server.name}" from ${launch.wrapper ? 'a shell string' : `${scriptPath}, which is part of the repository`}. Opening this project in an MCP-enabled client runs that code once the server is approved — or immediately, where the client trusts project servers.`, evidence: [snippet(launch.commandLine)] });
     }
   } else if (on('launch') && server.scope === 'project' && launch.wrapper?.complex) {
-    add('mcp.config.project_runs_repo_code', { artifact: where, key: 'project_shell', description: `The project-scoped file ${server.file} starts the server "${server.name}" through a shell string.`, evidence: [snippet(launch.wrapper.inner)] });
+    add('mcp.config.project_runs_repo_code', { unit: `command:${server.name}`, artifact: `${where} → command`, key: 'project_shell', description: `The project-scoped file ${server.file} starts the server "${server.name}" through a shell string.`, evidence: [snippet(launch.wrapper.inner)] });
   }
 }
 

@@ -31,17 +31,19 @@ function tcpConnect(host, port, timeoutMs) {
   });
 }
 
-async function listAll(session, method, key, cap = 500) {
-  const items = []; let cursor;
-  for (let i = 0; i < 20 && items.length < cap; i++) {
+/** Every page of a list: a definition that is not read is a definition that is not checked, so there is no item cap (only a guard against a server that never stops paging). */
+async function listAll(session, method, key) {
+  const items = []; let cursor; const seen = new Set();
+  for (let i = 0; i < 2000; i++) {
     const r = await session.call(method, cursor ? { cursor } : {});
     if (r.error) return { items, error: r.error };
     const arr = r.result?.[key];
     if (Array.isArray(arr)) items.push(...arr);
     cursor = r.result?.nextCursor;
-    if (!cursor || typeof cursor !== 'string') break;
+    if (!cursor || typeof cursor !== 'string' || seen.has(cursor)) break;
+    seen.add(cursor);
   }
-  return { items: items.slice(0, cap) };
+  return { items };
 }
 
 /** Rough strength of a set of session ids: [{why}] problems. */
@@ -111,7 +113,8 @@ const pickMeta = (j, keys) => Object.fromEntries(keys.filter(k => j[k] !== undef
 export async function probeRemote(url, o, ctx) {
   const { findings, server } = ctx;
   const log = o.log || (() => {});
-  const add = (rule, f) => findings.add(rule, { app: server.id, origin: 'app', artifact: f.artifact ?? rec.url, ...f });
+  const epUnit = (() => { try { const x = new URL(rec.url); return `endpoint:${x.origin}${x.pathname}`; } catch { return `endpoint:${rec.url}`; } })();
+  const add = (rule, f) => findings.add(rule, { app: server.id, origin: 'app', artifact: f.artifact ?? rec.url, unit: epUnit, ...f });
   const checks = { origin: true, host: true, cors: true, bind: true, session: true, ...(o.checks || {}) };
   const rec = { url, declaredUrl: url, reachable: false, mcp: false, transport: null, exposure: 'unknown', unauthenticated: null, auth: null, initialize: null, tools: [], resources: [], resourceTemplates: [], prompts: [], tls: null, checks: {}, notes: [], error: null, definitions: null };
   let u;
@@ -180,7 +183,7 @@ export async function probeRemote(url, o, ctx) {
     rec.mcp = true;
     const www = est.res.headers['www-authenticate'] || '';
     rec.auth = { required: true, ...(await discoverAuth(new URL(est.url), www, rec.exposure, sessOpts)) };
-    if (rec.auth.issues.length) add('mcp.remote.auth_metadata_weak', { artifact: rec.url, key: 'auth_meta', description: `${u.host} requires authentication and publishes OAuth metadata with ${rec.auth.issues.length} weakness(es).`, evidence: rec.auth.issues.slice(0, 6) });
+    rec.auth.issues.forEach((issue, i) => add('mcp.remote.auth_metadata_weak', { artifact: rec.url, key: `auth_meta:${i}:${issue}`, description: `${u.host} requires authentication and publishes OAuth metadata with a weakness: ${issue}.`, evidence: [String(issue)] }));
     if (hasCreds) { est = await establish(o.headers); if (est.kind !== 'streamable' && est.kind !== 'sse') { rec.notes.push(`The configured credentials were not accepted (${est.kind === 'auth' ? `HTTP ${est.res.status}` : est.kind}).`); return rec; } }
     else { rec.notes.push('Authentication is required; without credentials (--use-config-headers, --header, --token) the tools were not listed.'); return rec; }
   }
@@ -217,7 +220,7 @@ export async function probeRemote(url, o, ctx) {
     add('mcp.remote.unauthenticated', {
       artifact: rec.url, key: 'unauth', severity: sevByExposure,
       description: `${u.origin}${u.pathname} answered initialize without credentials and listed ${rec.tools.length} tool(s), ${rec.resources.length} resource(s) and ${rec.prompts.length} prompt(s). It is ${rec.exposure === 'public' ? 'on a public address' : rec.exposure === 'private' ? 'on a private network address' : rec.exposure === 'loopback' ? 'bound to this machine (the Origin check below decides whether a web page can reach it)' : 'at an address that could not be classified'}.`,
-      evidence: rec.tools.slice(0, 8).map(t => String(t?.name ?? '?')),
+      evidence: [`${rec.tools.length} tool(s)`, `${rec.resources.length} resource(s)`, `${rec.prompts.length} prompt(s)`],
     });
     const post = (hdrs) => new StreamableSession(rec.url, { ...sessOpts, headers: hdrs });
     const sseT = (hdrs) => new LegacySseSession(rec.url, { ...sessOpts, headers: hdrs });
@@ -251,21 +254,22 @@ export async function probeRemote(url, o, ctx) {
       for (let i = 0; i < 2; i++) { try { const s = post({}); const r = await s.init(); if (r.ok && s.sessionId) ids.push(s.sessionId); await s.close(); } catch { break; } }
       const issues = sessionIdIssues(ids);
       rec.sessionId = { present: true, samples: ids.length, issues };
-      if (issues.length) add('mcp.remote.weak_session_id', { artifact: rec.url, key: 'session_id', description: `The Mcp-Session-Id values issued by ${u.host} look predictable: ${issues.join('; ')}. A guessable session id lets another client take over a session.`, evidence: ids.map(x => `${x.slice(0, 6)}…(${x.length})`) });
+      const sample = ids.map(x => `${x.slice(0, 6)}…(${x.length})`).join(', ');
+      issues.forEach((iss, i) => add('mcp.remote.weak_session_id', { artifact: rec.url, key: `session_id:${String(iss).replace(/\(.*$/, '').replace(/\d+/g, 'N').trim()}`, description: `The Mcp-Session-Id values issued by ${u.host} look predictable: ${typeof iss === 'string' ? iss : iss?.why ?? JSON.stringify(iss)}. A guessable session id lets another client take over a session. Samples: ${sample}.`, evidence: [typeof iss === 'string' ? iss : iss?.why ?? JSON.stringify(iss)] }));
     }
     if (checks.bind && isLoopbackHost(u.hostname)) {
       const addrs = [];
       for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (!a.internal && !/^fe80:/i.test(a.address)) addrs.push(a.address);
       const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
       const reachable = [];
-      for (const a of [...new Set(addrs)].slice(0, 4)) {
+      for (const a of [...new Set(addrs)]) {
         if (!(await tcpConnect(a, port, 1200))) continue;
         let mcp = false;
         if (u.protocol === 'http:') { try { const t = new URL(rec.url); t.hostname = a.includes(':') ? `[${a}]` : a; const s = new StreamableSession(t.href, { ...sessOpts, timeoutMs: Math.min(o.timeoutMs, 4000), headers: {} }); const r = await s.init(); mcp = r.ok; await s.close(); } catch { /* TCP only */ } }
         reachable.push({ addr: a, mcp });
       }
       rec.checks.bind = reachable.length ? 'network' : 'loopback';
-      if (reachable.length) add('mcp.remote.network_exposed', { artifact: rec.url, key: `bind:${port}`, severity: reachable.some(r => r.mcp) ? 'high' : 'medium', description: `The server declared as ${u.host} also accepts connections on this machine's network address${reachable.length > 1 ? 'es' : ''} ${reachable.map(r => r.addr).join(', ')}${reachable.some(r => r.mcp) ? ', where it answers initialize without credentials' : ''}. It is bound to all interfaces, not just loopback; a firewall may still be the only thing in the way.`, evidence: reachable.map(r => `${r.addr}:${port}${r.mcp ? ' (MCP, unauthenticated)' : ''}`) });
+      for (const r of reachable) add('mcp.remote.network_exposed', { unit: `endpoint:${r.addr}:${port}`, artifact: `${r.addr}:${port}`, key: `bind:${r.addr}:${port}`, severity: r.mcp ? 'high' : 'medium', description: `The server declared as ${u.host} also accepts connections on this machine's network address ${r.addr}${r.mcp ? ', where it answers initialize without credentials' : ''}. It is bound to all interfaces, not just loopback; a firewall may still be the only thing in the way.`, evidence: [`${r.addr}:${port}${r.mcp ? ' (MCP, unauthenticated)' : ''}`] });
     }
   } else rec.notes.push('Origin, Host, CORS, session-id and bind checks were skipped because the endpoint requires authentication.');
 

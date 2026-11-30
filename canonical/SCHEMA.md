@@ -21,7 +21,7 @@ JSON. `canonical/index.js toCanonical()` runs each family's adapter and then `co
 | `compliance_summary`, `executive_summary` | object \| null | family-specific |
 
 `metadata.scan_info.is_blocked` is `!policy.decision.allowed`. `metadata.scan_info.scan_family` says which translator produced the report:
-`sca` · `sast` (SAST and malware) · `cloud` · `posture` (vm, k8s) · `runtime` · `easm` · `appscan` (mobile, binary, package, MCP); `scan_type`
+`sca` · `sast` (SAST and malware) · `cloud` · `posture` (vm, k8s) · `runtime` · `easm` · `appscan` (mobile, binary, package) · `mcp` (ubel-mcp-client, ubel-mcp-server); `scan_type`
 next to it is the tool (`npm`, `analyze`, `url`, `mobile` …). Route on `scan_family`.
 
 ## Finding
@@ -51,7 +51,7 @@ same package (`sha256("<advisory>-<ecosystem>-<name>@<version>")`) has the same 
 |---|---|---|
 | `component_id` | string | **unique in the report** (an id two types would share becomes `<type>:<id>` for the second) and stable across scans |
 | `component_name` | string | |
-| `type` | string | `dependency`, `application`, `code`, `file`, `url`, `domain`, `ip`, `network_service`, `host`, `container`, `cloud_resource`, `cloud_region`, `cloud_account`, `cloud_provider`, `kubernetes_resource`, `kubernetes_cluster`, `api`, `tool`, `process`, `artifact`, `scan_target` … |
+| `type` | string | `dependency`, `application`, `code`, `file`, `url`, `domain`, `ip`, `network_service`, `host`, `container`, `cloud_resource`, `cloud_region`, `cloud_account`, `cloud_provider`, `kubernetes_resource`, `kubernetes_cluster`, `api`, `tool`, `resource`, `prompt`, `mcp_server`, `process`, `artifact`, `scan_target` … |
 | `status` | string | the module's own word, unchanged (`vulnerable`, `misconfigured`, `non_compliant`, `running`, `open` …) |
 | `state` | string | the same words for every family: `affected` · `infected` · `clean` · `partial` · `not_assessed` · `filtered` · `present` (meanings: `counts.js INVENTORY_NORMAL_STATES`) |
 | `violate_policy` | bool \| null | true when a finding about it violates the gate (or the engine says so); false when assessed and nothing violates; null when not evaluated |

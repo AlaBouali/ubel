@@ -15,7 +15,7 @@ was seen on it. SAST, SCA and cloud reports are not affected.
 |---|---|---|---|---|
 | mobile · binary · package · mcp | an API / function the code references, per origin (app code, library …) | `behavior.<category>` | the API, per app and category (`api`) | app, category, origin, API |
 | | a remote host the files name | `exposure.remote_host` | the host (`domain` / `ip`), shared by every app that names it | app, host |
-| | a capability of an MCP tool (one finding for a tool with none) | `behavior.mcp.tool.<capability>` / `behavior.mcp.tool` | the tool (`tool`) | app, tool, capability |
+| | a capability of an MCP tool, live or read from source (one finding for a tool with none); the family is `mcp`, not `appscan` | `behavior.mcp.tool.<capability>` / `behavior.mcp.tool` | the tool (`tool`) | app, tool, capability |
 | | an MCP server process seen running | `behavior.mcp.process` | the process (`process`) | app, command line (not the pid) |
 | | a socket such a process listens on | `exposure.listener.<port>` | the socket (`network_service`) | app, address, port |
 | | a part of the artifact that could not be read | `coverage.gap` | the app, when the report has exactly one | app, text of the gap |

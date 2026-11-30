@@ -50,7 +50,8 @@ export async function writeReports({ tag, tool, meta, scan, identity, workingDir
     kind: isClient ? 'mcp-client' : 'mcp-server', size_bytes: 0, sha256: null, identity, mcp, config_files: scan.files,
   };
   const base = { schema: 'ubel-mcp/2', tool, ...meta, report_id: generateReportId(tag, asset.asset_id), asset_id: asset.asset_id, asset_name: asset.asset_name, asset_type: asset.asset_type, machine_id: asset.machine_id };
-  const build = diffs => buildPayload({ meta: base, target, apps, findings: scan.findings, dependencies: [], dependencySummary: null, notes: scan.notes, diffs });
+  // `packages`: the launcher packages that were analysed, with the code chunks the static engines cut; the canonical report files them as inventory
+  const build = diffs => ({ ...buildPayload({ meta: base, target, apps, findings: scan.findings, dependencies: [], dependencySummary: null, notes: scan.notes, diffs }), packages: scan.packages || [] });
   let payload = build(null);
   const previous = loadPreviousReport(zipPath, tag, jsonName, r => reportIdentity(r) === reportIdentity(payload));
   payload = build(diffReports(previous, payload));
