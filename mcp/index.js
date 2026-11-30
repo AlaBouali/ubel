@@ -207,6 +207,10 @@ export async function scanMcp(args, { log = () => {} } = {}) {
   const home = args.home ? path.resolve(args.home) : os.homedir();
   const workingDir = args.workingDir ? path.resolve(args.workingDir) : process.cwd();
   const baseline = client ? new Map() : loadBaseline(workingDir, M.tag);
+  // A source is named for people by where it is under the working directory, or by its folder name: never by an absolute path.
+  const shortPath = (p) => { const rel = path.relative(workingDir, p); return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : (path.basename(p) || p); };
+  const usedLabels = new Set();
+  const uniqueLabel = (p) => { const base = shortPath(p); let l = base, n = 1; while (usedLabels.has(l)) l = `${base}~${++n}`; usedLabels.add(l); return l; };
   const records = [];                                  // what the report says about each server
   const probes = [];                                   // {rec (report record), server (normalised), url, headers, explicit}
   const toolSets = [];
@@ -248,7 +252,7 @@ export async function scanMcp(args, { log = () => {} } = {}) {
         if (root && !analysedRoots.has(root)) {
           analysedRoots.add(root);
           const r = analyzeLocalSource(root, { findings, app: server.id, label: `${server.name} (${path.basename(root)})`, focus: M.focus });
-          rec.source = { root, files: r.files, analysed: r.analysed, tools: r.tools, code: r.code };
+          rec.source = { root: shortPath(root), files: r.files, analysed: r.analysed, tools: r.tools, code: r.code };
           if (r.truncated) gap(notes, `The source of "${server.name}" has more files than the scan limit; only the first ${r.files - 1} were read.`);
           sourceGaps(notes, server.name, r);
         }
@@ -262,12 +266,13 @@ export async function scanMcp(args, { log = () => {} } = {}) {
     const root = path.resolve(dir);
     let st = null; try { st = fs.statSync(root); } catch { /* reported below */ }
     if (!st) { gap(notes, `--source ${dir}: no such file or directory.`); continue; }
-    const rec = { id: `source:${root}`, key: `source|${root}`, name: root, client: 'cli', scope: 'target', file: null, transport: 'source', target: root };
-    const r = analyzeLocalSource(root, { findings, app: rec.id, label: path.basename(root) || root, focus: M.focus });
-    rec.source = { root, files: r.files, analysed: r.analysed, tools: r.tools, code: r.code };
-    if (r.truncated) gap(notes, `${root} has more files than the scan limit; only the first ${r.files - 1} were read.`);
-    sourceGaps(notes, root, r);
-    if (!r.analysed) notes.push(`${root}: no JavaScript, TypeScript, Python or Go source was found to analyse.`);
+    const label = uniqueLabel(root);
+    const rec = { id: `source:${label}`, key: `source|${label}`, name: label, client: 'cli', scope: 'target', file: null, transport: 'source', target: label };
+    const r = analyzeLocalSource(root, { findings, app: rec.id, label, focus: M.focus });
+    rec.source = { root: label, files: r.files, analysed: r.analysed, tools: r.tools, code: r.code };
+    if (r.truncated) gap(notes, `${label} has more files than the scan limit; only the first ${r.files - 1} were read.`);
+    sourceGaps(notes, label, r);
+    if (!r.analysed) notes.push(`${label}: no JavaScript, TypeScript, Python or Go source was found to analyse.`);
     records.push(rec);
   }
   if (!client) {

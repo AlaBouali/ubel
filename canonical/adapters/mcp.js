@@ -7,15 +7,20 @@
 // implements them, and the packages that start them. Each of those is an inventory entry of its own, and every finding is about ONE of them:
 //
 //   mcp_server       a declared / probed / discovered server, a source directory or a package given on the command line
-//   file             a client configuration file (details.kind "mcp_config") or a source file; a source file is under its server
-//   code             a chunk of source, cut by the SAST chunker (imports, function, method, class, module_code): under its file, exactly as ubel-sast files it
+//   file             a client configuration file (details.kind "mcp_config"). Source files are NOT inventory entries.
+//   code             a chunk of SOURCE, cut by the SAST chunker (imports, function, method, class, module_code), exactly as ubel-sast / ubel-mal file it:
+//                    one flat `code` entry per chunk, no parent, no file entry above it, nothing under it. A tool, resource, prompt or capability the
+//                    chunk registers or refers to is a finding / observation ON the chunk (details.unit, details.tool …), never an entry of its own.
+//                    A source file that could not be read or cut into chunks is one whole-file `code` entry (details.whole_file) so the gap has a place.
 //   tool / resource / prompt / instructions
-//                    what a server offers the model. Live: under the server. In source: under the chunk the handler is in.
+//                    what a LIVE server tells the model, under the server that offers it
 //   config           one thing a configuration or a launch command says: an environment variable, a header, an argument, a URL, the command, an
 //                    approval entry, a container image / mount / flag, a path. Under the server.
 //   dependency       a package a launcher fetches (npm / PyPI), and the advisories that apply to it; its own code chunks are under it
 //   url / network_service / process     an endpoint that was probed, a socket, a running process
-//   api              a capability a chunk of source refers to (process execution, network, file access, credentials …)
+//
+// No absolute path appears in an id or a name: a source chunk is "<path inside the source>:<function>" (prefixed with the source's short name only when
+// the report holds more than one source), a source target is named by its folder.
 //
 // finding_id: sha256(rule, server, component [, the definition], key). `key` is what makes the finding this one (what was found there, never its
 //             line, a pid or a count); two findings that share all of it are numbered in report order by common.js normalizeReport.
@@ -70,6 +75,8 @@ export function translate(p, opts, H) {
   const sid = (a) => R.rel(String(a.id));
   const appFor = (ref) => apps.find((a) => a.id === ref || a.key === ref || a.name === ref) || null;
   const nameOf = (a) => R.text(String(first(a.name, a.id)));
+  // where a source was read from, for people: its place under the working directory, or its folder name. Never an absolute path.
+  const shortRoot = (r) => { const x = R.rel(String(r ?? '')); return path.isAbsolute(x) || /^[A-Za-z]:[\\/]/.test(x) ? (path.basename(x) || x) : x; };
 
   // client configuration files
   const cfgFiles = new Map();
@@ -88,7 +95,7 @@ export function translate(p, opts, H) {
     entry({
       component_id: id, component_name: nameOf(a), status: 'unknown', type: 'mcp_server', parent_component_id: parent,
       details: R.deep({ ...rest, platform: 'mcp', transport: a.transport, target: a.target, launch: launch ?? null, remote: remote ?? null, server_info: a.server_info ?? null,
-        source: source ? { root: source.root, files: source.files, analysed: source.analysed, tools: arr(source.tools).length, chunks: arr(source.code?.chunks).length } : null,
+        source: source ? { root: shortRoot(source.root), files: source.files, analysed: source.analysed, tools: arr(source.tools).length, chunks: arr(source.code?.chunks).length } : null,
         definitions: definitions ? { tools: arr(definitions.tools).length, resources: arr(definitions.resources).length, prompts: arr(definitions.prompts).length, summary: definitions.summary ?? null } : null }),
     });
   }
@@ -106,32 +113,39 @@ export function translate(p, opts, H) {
       details: R.deep({ ecosystem: k.ecosystem, name: k.name, version: k.version, registry: k.registry ?? null, launched_by: launched, findings: k.findings, error: k.error ?? null, chunks: arr(k.chunks).length }) });
   }
 
-  // source: files, chunks, definitions. Chunks are `code` entries under their file, exactly as ubel-sast files them.
-  const chunkComp = new Map();                                       // `${sid}\0${relative chunk id}` → inventory id
-  const fileComp = new Map();                                        // `${sid}\0${path}` → inventory id
-  const unitComp = new Map();                                        // `${sid}\0${file}\0${kind}:${name}` → inventory id
+  // source: chunks, and only chunks. Each is a flat `code` entry as ubel-sast files it (id "<path>:<function>", name "<file name>: <function>"):
+  // no file entry, no parent, nothing under it. The tools / resources / prompts the code registers and the capabilities it refers to are findings and
+  // observations on the chunk they are in. The one other thing a source can hold is a file that was not read or not cut: a whole-file `code` entry.
+  const srcApps = apps.filter((a) => a.source?.code);
+  const srcLabel = new Map();                                       // app → the short, unique name of its source
+  { const seen = new Map(); for (const a of srcApps) { const b = shortRoot(a.source.root) || 'source'; const n = (seen.get(b) || 0) + 1; seen.set(b, n); srcLabel.set(a, n > 1 ? `${b}~${n}` : b); } }
+  const prefixOf = (a) => (srcApps.length > 1 ? `${srcLabel.get(a)}/` : '');   // two sources in one report: told apart by their name, one source: the plain id
+  const chunkComp = new Map();                                       // `${sid}\0${chunk id as the scanner wrote it}` → inventory id
+  const srcFiles = new Set();                                        // `${sid}\0${path}` of every source file the scan met
+  const srcOwner = new Map();                                        // code entry id → the server entry of the source it is in
   const chunkLabel = (c) => `${path.basename(c.file || '') || c.file}: ${c.class ? `${c.class}.` : ''}${c.name ?? ''}${c.part ? ` (part ${c.part})` : ''}`;
-  for (const a of apps) {
-    const code = a.source?.code;
-    if (!code) continue;
-    const s = sid(a);
-    for (const f of arr(code.files)) {
-      const id = `${s}::${f.path}`; fileComp.set(`${s}\u0000${f.path}`, id);
-      entry({ component_id: id, component_name: f.path, status: 'unknown', type: 'file', parent_component_id: s, details: R.deep({ kind: 'source', ...f, app: s }) });
-    }
+  const wholeFile = (a, file, status = 'unknown', extra = {}) => {  // a source file that has no chunks to stand for it
+    const s = sid(a), id = `${prefixOf(a)}${file}`;
+    srcOwner.set(id, s);
+    return entry({ component_id: id, component_name: path.basename(file) || file, status, type: 'code', details: R.deep({ id, file, whole_file: true, app: s, application: nameOf(a), ...extra }) }).component_id;
+  };
+  for (const a of srcApps) {
+    const code = a.source.code, s = sid(a);
+    for (const f of arr(code.files)) srcFiles.add(`${s}\u0000${f.path}`);
     for (const sk of arr(code.skipped)) {
-      const key = `${s}\u0000${sk.file}`;
-      if (!fileComp.has(key)) { const id = `${s}::${sk.file}`; fileComp.set(key, id); entry({ component_id: id, component_name: sk.file, status: 'not_analysed', type: 'file', parent_component_id: s, details: R.deep({ kind: 'source', path: sk.file, skipped: sk.reason, bytes: sk.bytes ?? null, analysed: false, app: s }) }); }
+      srcFiles.add(`${s}\u0000${sk.file}`);
+      wholeFile(a, sk.file, 'not_analysed', { skipped: sk.reason, bytes: sk.bytes ?? null, analysed: false });
     }
     for (const c of arr(code.chunks)) {
-      const id = `${s}::${c.id}`; chunkComp.set(`${s}\u0000${c.id}`, id);
-      entry({ component_id: id, component_name: chunkLabel(c), status: 'unknown', type: 'code', parent_component_id: fileComp.get(`${s}\u0000${c.file}`) ?? s, details: R.deep({ ...c, id: c.id, app: s }) });
-    }
-    for (const u of arr(code.units)) {
-      const id = `${s}::${u.file}::${u.kind}::${u.name}`; unitComp.set(`${s}\u0000${u.file}\u0000${u.kind}:${u.name}`, id);
-      entry({ component_id: id, component_name: u.name, status: 'unknown', type: u.kind === 'instructions' ? 'instructions' : u.kind, parent_component_id: u.chunk_id ? chunkComp.get(`${s}\u0000${u.chunk_id}`) : fileComp.get(`${s}\u0000${u.file}`), details: R.deep({ ...u, app: s, application: nameOf(a) }) });
+      const id = `${prefixOf(a)}${c.id}`; chunkComp.set(`${s}\u0000${c.id}`, id); srcOwner.set(id, s);
+      entry({ component_id: id, component_name: chunkLabel(c), status: 'unknown', type: 'code', details: R.deep({ ...c, id, app: s, application: nameOf(a) }) });
     }
   }
+  // the entry a source observation or coverage gap sits on: the chunk when there is one, else the whole file
+  const ownerOf = (a, chunkId, file) => {
+    const cc = chunkId != null ? chunkComp.get(`${sid(a)}\u0000${chunkId}`) : null;
+    return cc ? { id: cc, name: inv.get(`code\u0000${cc}`).component_name } : (() => { const id = wholeFile(a, file); return { id, name: inv.get(`code\u0000${id}`).component_name }; })();
+  };
   // package chunks: the same chunk records ubel-package reports, under the package's file entries
   const pkgChunkComp = new Map();
   for (const { id: pid, k } of pkgByKey.values()) {
@@ -170,12 +184,11 @@ export function translate(p, opts, H) {
   }
 
   // ── where a finding sits ──────────────────────────────────────────────────────────────────────────────────────────────────
-  // a unit ("kind:name") of a finding → the entry it is about; entries that do not exist yet are created here
+  // a unit ("kind:name") of a LIVE finding → the entry it is about; entries that do not exist yet are created here (a unit of a source finding is on its chunk)
   const unitTarget = (f, a) => {
     const s = sid(a);
     const [kind, name0] = splitUnit(f.unit);
     const name = ordinalLess(name0);
-    if (f.file && unitComp.has(`${s}\u0000${f.file}\u0000${kind}:${name}`)) { const id = unitComp.get(`${s}\u0000${f.file}\u0000${kind}:${name}`); return { id, type: kind === 'instructions' ? 'instructions' : kind, name }; }
     if (kind === 'tool' || kind === 'resource' || kind === 'prompt' || kind === 'instructions') {
       const id = tid(a, kind, name);
       entry({ component_id: id, component_name: name, status: 'unknown', type: kind, parent_component_id: s, details: { app: s, name } });
@@ -228,12 +241,9 @@ export function translate(p, opts, H) {
     }
     const s = sid(a);
     if (f.chunk_id != null) { const cc = chunkComp.get(`${s}\u0000${f.chunk_id}`); if (cc) return { id: cc, name: inv.get(`code\u0000${cc}`).component_name, type: 'code', app: a, s }; }
+    if (f.file && srcFiles.has(`${s}\u0000${f.file}`)) { const o = ownerOf(a, null, f.file); return { id: o.id, name: o.name, type: 'code', app: a, s }; }   // in a file the scan met but could not cut into chunks
     if (f.unit) { const t = unitTarget(f, a); return { ...t, app: a, s }; }
-    if (f.file) {
-      const fc = fileComp.get(`${s}\u0000${f.file}`);
-      if (fc) return { id: fc, name: f.file, type: 'file', app: a, s };
-      const e = fileEntry(f.file, a); return { id: e.component_id, name: e.component_name, type: 'file', app: a, s };
-    }
+    if (f.file) { const e = fileEntry(f.file, a); return { id: e.component_id, name: e.component_name, type: 'file', app: a, s }; }   // a client configuration file
     return { id: s, name: nameOf(a), type: 'mcp_server', app: a, s };
   };
 
@@ -243,9 +253,6 @@ export function translate(p, opts, H) {
   const push = (f, list) => {
     const at = place(f);
     const type = resolveType(f, list).type;
-    // a unit of a source finding: the entry of the tool / resource / prompt the finding is in, so the dashboard can open it from the finding
-    let unitComponent = null;
-    if (f.unit && at.type === 'code') { const s = at.s; const [kind, name] = splitUnit(f.unit); unitComponent = unitComp.get(`${s}\u0000${f.file}\u0000${kind}:${ordinalLess(name)}`) ?? null; }
     out.findings.push(mkFinding({
       finding_id: findingId(f, at),
       rule_id: f.rule,
@@ -257,7 +264,7 @@ export function translate(p, opts, H) {
       confidence: f.confidence,
       violate_policy: violates(f.severity),
       type,
-      details: R.deep({ ...f, ...(unitComponent ? { unit_component_id: unitComponent } : {}), ...(f.file ? { file_path: f.file } : {}) }),
+      details: R.deep({ ...f, ...(f.file ? { file_path: f.file } : {}) }),
     }));
   };
 
@@ -290,20 +297,21 @@ export function translate(p, opts, H) {
     const s = sid(a), cname = nameOf(a), aref = a.id;
     const base = { app: aref, application: cname };
 
-    // what each tool can do: one per capability (one per tool when it declares none). Live tools, then tools read from source.
-    const toolObs = (id, tname, tl, where) => {
+    // what each tool can do: one per capability (one per tool when it declares none). Live tools sit on their own entry; a tool read from source sits on
+    // the chunk its handler is in, and `salt` (the tool's name) tells apart two tools of one chunk.
+    const toolObs = (at, tname, tl, where, salt) => {
       const caps = arr(tl.capabilities);
       for (const cap of (caps.length ? caps : [null])) {
         out.findings.push(observe({
-          component_id: id, component_name: tname, component_type: 'tool',
-          rule_id: cap ? `behavior.mcp.tool.${cap}` : 'behavior.mcp.tool', finding_id: sha('behavior.mcp.tool', s, id, cap ?? ''),
+          component_id: at.id, component_name: at.name, component_type: at.type,
+          rule_id: cap ? `behavior.mcp.tool.${cap}` : 'behavior.mcp.tool', finding_id: sha('behavior.mcp.tool', s, at.id, ...(salt ? [salt] : []), cap ?? ''),
           title: cap ? `Tool ${tname} can: ${cap}` : `Tool exposed: ${tname}`, severity: cap ? TOOL_CAP_SEV(cap) : 'info', type: TYPES.BEHAVIOR,
           details: R.deep({ ...base, tool: tname, capability: cap, params: tl.params ?? [], annotations: tl.annotations ?? null, artifact: `tools.${tname}`, ...(where || {}),
             description: `${tl.description || 'The server registers this tool.'}${cap ? ` It can: ${cap}.` : ''}`.trim() }),
         }));
       }
     };
-    for (const tl of arr(a.definitions?.tools)) toolObs(tid(a, 'tool', tl.name), String(tl.name ?? 'unnamed'), tl, null);
+    for (const tl of arr(a.definitions?.tools)) toolObs({ id: tid(a, 'tool', tl.name), name: String(tl.name ?? 'unnamed'), type: 'tool' }, String(tl.name ?? 'unnamed'), tl, null);
     for (const r of arr(a.definitions?.resources)) out.findings.push(observe({
       component_id: tid(a, 'resource', r.name), component_name: String(r.name ?? r.uri ?? 'unnamed'), component_type: 'resource', rule_id: 'behavior.mcp.resource', finding_id: sha('behavior.mcp.resource', s, r.name ?? '', r.uri ?? ''),
       title: `Resource exposed: ${r.name ?? r.uri}`, severity: 'info', type: TYPES.BEHAVIOR,
@@ -317,43 +325,39 @@ export function translate(p, opts, H) {
 
     const code = a.source?.code;
     if (code) {
+      // what the code registers: a tool, resource or prompt is an observation on the chunk its handler is in, told apart from the others there by its name
       for (const u of arr(code.units)) {
-        const id = unitComp.get(`${s}\u0000${u.file}\u0000${u.kind}:${u.name}`);
-        if (!id) continue;
-        const where = { file: u.file, line: u.line, chunk_id: u.chunk_id };
-        if (u.kind === 'tool') toolObs(id, u.name, { description: u.description, capabilities: u.capabilities, params: u.params }, where);
+        const at = ownerOf(a, u.chunk_id, u.file);
+        const where = { file: u.file, line: u.line, chunk_id: u.chunk_id, unit: `${u.kind}:${u.name}` };
+        if (u.kind === 'tool') toolObs({ id: at.id, name: at.name, type: 'code' }, u.name, { description: u.description, capabilities: u.capabilities, params: u.params }, where, u.name);
         else out.findings.push(observe({
-          component_id: id, component_name: u.name, component_type: u.kind, rule_id: `behavior.mcp.${u.kind}`, finding_id: sha(`behavior.mcp.${u.kind}`, s, u.file, u.name),
+          component_id: at.id, component_name: at.name, component_type: 'code', rule_id: `behavior.mcp.${u.kind}`, finding_id: sha(`behavior.mcp.${u.kind}`, s, at.id, u.name),
           title: `${u.kind === 'resource' ? 'Resource' : u.kind === 'prompt' ? 'Prompt' : 'Server instructions'} registered: ${u.name}`, severity: 'info', type: TYPES.BEHAVIOR,
           details: R.deep({ ...base, [u.kind]: u.name, uri: u.uri ?? null, artifact: `${u.kind}s.${u.name}`, ...where, description: u.description || `The source registers this ${u.kind}.` }),
         }));
       }
-      // what the code refers to: one per capability per chunk, the capability being an inventory entry (`api`) under the chunk
+      // what the code refers to: one observation per capability per chunk, on the chunk
       for (const b of arr(code.behaviors)) {
-        const owner = b.chunk_id != null ? chunkComp.get(`${s}\u0000${b.chunk_id}`) : fileComp.get(`${s}\u0000${b.file}`);
-        if (!owner) continue;
-        const aid = `${owner}::${b.category}::${b.label}`;
+        const at = ownerOf(a, b.chunk_id, b.file);
         const sevFull = BEHAVIOR_SEV[b.category] ?? 'info';
-        entry({ component_id: aid, component_name: R.text(b.label), status: 'observed', type: 'api', parent_component_id: owner, details: R.deep({ app: s, application: cname, behavior_category: b.category, behavior_label: BEHAVIOR_TITLE[b.category] ?? b.category, api: b.label, file: b.file, chunk_id: b.chunk_id ?? null }) });
         out.findings.push(observe({
-          component_id: aid, component_name: R.text(b.label), component_type: 'api', rule_id: `behavior.${b.category}`, finding_id: sha('behavior', s, owner, b.category, b.label),
+          component_id: at.id, component_name: at.name, component_type: 'code', rule_id: `behavior.${b.category}`, finding_id: sha('behavior', s, at.id, b.category, b.label),
           title: `Behavior: ${BEHAVIOR_TITLE[b.category] ?? b.category} — ${b.label}`, severity: sevFull, confidence: 'high', type: TYPES.BEHAVIOR,
-          details: R.deep({ ...base, behavior_category: b.category, api: b.label, calls: b.count, file: b.file, chunk_id: b.chunk_id ?? null, line: b.lines?.[0] ?? null, lines: b.lines ?? [], evidence: b.snippet ? [`${b.file}:${b.lines?.[0] ?? ''} ${b.snippet}`] : [], artifact: b.label,
-            description: `The code of ${b.chunk_id ?? b.file} refers to ${b.label} (${(BEHAVIOR_TITLE[b.category] ?? b.category).toLowerCase()})${b.count > 1 ? `, ${b.count} times` : ''}. ${sevFull === 'info' ? 'This is ordinary behavior for a server.' : 'Check that this capability is needed and cannot be abused.'}` }),
+          details: R.deep({ ...base, behavior_category: b.category, behavior_label: BEHAVIOR_TITLE[b.category] ?? b.category, api: b.label, calls: b.count, file: b.file, chunk_id: b.chunk_id ?? null, line: b.lines?.[0] ?? null, lines: b.lines ?? [], evidence: b.snippet ? [`${b.file}:${b.lines?.[0] ?? ''} ${b.snippet}`] : [], artifact: b.label,
+            description: `The code of ${at.name} refers to ${b.label} (${(BEHAVIOR_TITLE[b.category] ?? b.category).toLowerCase()})${b.count > 1 ? `, ${b.count} times` : ''}. ${sevFull === 'info' ? 'This is ordinary behavior for a server.' : 'Check that this capability is needed and cannot be abused.'}` }),
         }));
       }
-      // what was not read: one per file / step, on the file it is about
+      // what was not read: one per file / step, on the whole-file entry of the file it is about
       for (const sk of arr(code.skipped)) {
-        const fid = fileComp.get(`${s}\u0000${sk.file}`);
-        out.findings.push(observe({ component_id: fid, component_name: sk.file, component_type: 'file', rule_id: 'coverage.source_file_skipped', finding_id: sha('coverage.source_file_skipped', s, sk.file), title: `Source file not read: ${sk.file}`, severity: 'low', type: TYPES.COVERAGE,
+        const at = ownerOf(a, null, sk.file);
+        out.findings.push(observe({ component_id: at.id, component_name: at.name, component_type: 'code', rule_id: 'coverage.source_file_skipped', finding_id: sha('coverage.source_file_skipped', s, sk.file), title: `Source file not read: ${sk.file}`, severity: 'low', type: TYPES.COVERAGE,
           details: R.deep({ ...base, file: sk.file, reason: sk.reason, bytes: sk.bytes ?? null, artifact: sk.file, description: `${sk.file} was not read (${sk.reason}), so any weakness in it is not in this report.` }) }));
       }
-      arr(code.errors).forEach((er, i) => {
-        const fid = fileComp.get(`${s}\u0000${er.file}`);
-        out.findings.push(observe({ component_id: fid ?? s, component_name: er.file, component_type: fid ? 'file' : 'mcp_server', rule_id: 'coverage.source_step_failed', finding_id: sha('coverage.source_step_failed', s, er.file, String(er.error).replace(/\d+/g, 'N')), title: `Source analysis step failed: ${er.file}`, severity: 'low', type: TYPES.COVERAGE,
+      for (const er of arr(code.errors)) {
+        const at = ownerOf(a, null, er.file);
+        out.findings.push(observe({ component_id: at.id, component_name: at.name, component_type: 'code', rule_id: 'coverage.source_step_failed', finding_id: sha('coverage.source_step_failed', s, er.file, String(er.error).replace(/\d+/g, 'N')), title: `Source analysis step failed: ${er.file}`, severity: 'low', type: TYPES.COVERAGE,
           details: R.deep({ ...base, file: er.file, error: er.error, artifact: er.file, description: `${er.error}. Findings of that step are not in this report for ${er.file}.` }) }));
-        void i;
-      });
+      }
     }
 
     // the processes seen running, and each socket they listen on
@@ -405,19 +409,15 @@ export function translate(p, opts, H) {
   // ── status of what findings sit on ─────────────────────────────────────────────────────────────────────────────────────────
   out.inventory = dedupeInventory(out.inventory);
   applyFindingStatus(out.inventory, out.findings);
-  // a definition inside a chunk is as bad as the findings that name it, and so is the chunk's file and the server above them
-  const byUnit = new Map();
-  for (const f of out.findings) {
-    const u = f.details?.unit_component_id;
-    if (u && !f.observation && f.details?.observation !== true) { if (!byUnit.has(u)) byUnit.set(u, []); byUnit.get(u).push(f); }
-  }
+  // A chunk has no parent, so the server a source belongs to is told by the chunk's own status: as bad as the worst chunk of its source
   for (const c of out.inventory) {
-    const fs = byUnit.get(c.component_id);
-    if (!fs) continue;
-    c.status = fs.some((f) => f.type === TYPES.MAL) ? 'infected' : 'vulnerable';
-    if (fs.some((f) => f.violate_policy === true)) c.violate_policy = true;
+    if (c.type !== 'code' || !srcOwner.has(c.component_id) || (c.status !== 'vulnerable' && c.status !== 'infected')) continue;
+    const srv = inv.get(`mcp_server\u0000${srcOwner.get(c.component_id)}`);
+    if (!srv) continue;
+    if (c.status === 'infected' || srv.status === 'clean' || srv.status === 'unknown') srv.status = c.status;
+    if (c.violate_policy === true) srv.violate_policy = true;
   }
-  // what is above is as bad as the worst of what is under it: a file as its chunks, a server as its files, tools, config items, packages and processes
+  // what is above is as bad as the worst of what is under it: a configuration file as its servers, a server as its tools, config items, packages and processes
   const kids = new Map();
   for (const c of out.inventory) if (c.parent_component_id != null) { if (!kids.has(c.parent_component_id)) kids.set(c.parent_component_id, []); kids.get(c.parent_component_id).push(c); }
   const done = new Map();
@@ -450,7 +450,7 @@ export function translate(p, opts, H) {
   const incomplete = p.analysis?.complete === false;
   out.scopes.push({ ...td, type: 'mcp', name: R.text(t.file ?? ''), status: incomplete ? 'partial' : 'scanned' });
   for (const c of arr(t.config_files)) out.scopes.push({ type: 'filesystem', name: R.rel(c.file), status: 'scanned', path: R.rel(c.file), client: c.client ?? null, scope: c.scope ?? null, servers: c.servers ?? null });
-  for (const a of apps) if (a.source?.root) out.scopes.push({ type: 'filesystem', name: R.rel(String(a.source.root)), status: arr(a.source.code?.skipped).length || arr(a.source.code?.errors).length ? 'partial' : 'scanned', path: R.rel(String(a.source.root)), files: a.source.files, analysed: a.source.analysed, chunks: arr(a.source.code?.chunks).length, app: sid(a) });
+  for (const a of apps) if (a.source?.root) out.scopes.push({ type: 'filesystem', name: shortRoot(a.source.root), status: arr(a.source.code?.skipped).length || arr(a.source.code?.errors).length ? 'partial' : 'scanned', path: shortRoot(a.source.root), files: a.source.files, analysed: a.source.analysed, chunks: arr(a.source.code?.chunks).length, app: sid(a) });
   for (const k of packages) out.scopes.push({ type: 'package', name: `${k.ecosystem}:${k.name ?? k.key}`, status: k.error ? 'error' : 'scanned', version: k.version ?? null, chunks: arr(k.chunks).length, launched_by: arr(k.launched_by).map((x) => R.rel(String(x))) });
   const rootName = R.text(String(first(t.file, t.name, t.kind, 'artifact')));
 

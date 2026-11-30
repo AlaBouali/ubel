@@ -16,9 +16,10 @@
 //
 // The code is cut into chunks by UBEL's SAST chunker (sast/src/chunker), the same one ubel-sast and ubel-mal use: imports, functions, methods,
 // classes and the module-level code between them. Every finding is ONE hit (one rule, one place) and points at the chunk it is in (`chunk_id`),
-// the file (`file`), the line, and, when it is in a tool / resource / prompt handler, that definition (`unit`). Nothing is capped or summarised:
-// a hundred hits are a hundred findings. The structure that was read (files, chunks, definitions, behaviours, files that were not read) is returned
-// for the report, where each of them is an inventory entry of its own.
+// the file (`file`, relative to the source), the line, and, when it is in a tool / resource / prompt handler, that definition (`unit`). Nothing is
+// capped or summarised: a hundred hits are a hundred findings. What was read (chunks, definitions, behaviours, files that were not read) is returned
+// for the report (canonical/adapters/mcp.js), where a chunk is a flat `code` component exactly as in ubel-sast: no file entry, no parent, no
+// absolute path; definitions and behaviours are observations on the chunk they are in.
 
 import fs from 'node:fs';
 import path from 'node:path';

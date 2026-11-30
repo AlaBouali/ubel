@@ -113,10 +113,12 @@ const pickMeta = (j, keys) => Object.fromEntries(keys.filter(k => j[k] !== undef
 export async function probeRemote(url, o, ctx) {
   const { findings, server } = ctx;
   const log = o.log || (() => {});
-  const epUnit = (() => { try { const x = new URL(rec.url); return `endpoint:${x.origin}${x.pathname}`; } catch { return `endpoint:${rec.url}`; } })();
-  const add = (rule, f) => findings.add(rule, { app: server.id, origin: 'app', artifact: f.artifact ?? rec.url, unit: epUnit, ...f });
   const checks = { origin: true, host: true, cors: true, bind: true, session: true, ...(o.checks || {}) };
+  // `rec` must exist before anything reads it: `add` and the endpoint unit below are built from it (reading it first threw "Cannot access 'rec' before initialization" on every URL scan).
   const rec = { url, declaredUrl: url, reachable: false, mcp: false, transport: null, exposure: 'unknown', unauthenticated: null, auth: null, initialize: null, tools: [], resources: [], resourceTemplates: [], prompts: [], tls: null, checks: {}, notes: [], error: null, definitions: null };
+  // The endpoint a finding is about is the URL that was declared (origin + path, never credentials or a query), so a redirect followed later in `establish` does not move it.
+  const epUnit = (() => { try { const x = new URL(url); return `endpoint:${x.origin}${x.pathname}`; } catch { return 'endpoint:invalid-url'; } })();
+  const add = (rule, f) => findings.add(rule, { app: server.id, origin: 'app', artifact: f.artifact ?? rec.url, unit: epUnit, ...f });
   let u;
   try { u = new URL(url); } catch { rec.error = 'invalid URL'; return rec; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') { rec.error = `unsupported scheme ${u.protocol}`; return rec; }

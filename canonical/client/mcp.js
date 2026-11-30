@@ -1,6 +1,6 @@
 /* canonical/client/mcp.js — ubel-mcp-client, ubel-mcp-server.
  * MCP is not an app scan, so none of the mobile app modals apply: its inventory is servers, the files that configure them, the code that implements them
- * (files → SAST-style chunks), what they offer the model (tools, resources, prompts), the packages that start them, and the processes and
+ * (flat SAST-style chunks, no files or parents), what they offer the model (tools, resources, prompts), the packages that start them, and the processes and
  * sockets that exist. Every finding sits on one of those; this bundle opens each as a modal of its own, with the findings on it and the
  * entries under it. The compliance and diff renderers (between the "extracted verbatim" markers) are the ones the app scanners' reports use.
  * Requires the CANON constant (the canonical report) and shell.js (cn* helpers). */
@@ -193,7 +193,7 @@ function openMcpFinding(i) {
   const where = [
     ['Server', app ? mcInvLink(app.component_id) : null],
     ['Component', mcInvLink(f.affected_component_id, f.affected_component_name)],
-    d.file ? ['File', mcInvLink(((app && app.component_id) || '') + '::' + d.file, d.file)] : null,
+    d.file ? ['File', escH(d.file)] : null,
     d.chunk_id && comp.type === 'code' ? ['Chunk', mcInvLink(f.affected_component_id, d.chunk_id)] : null,
     d.line ? ['Line', escH(d.line)] : null,
     d.unit_component_id ? ['Definition', mcInvLink(d.unit_component_id, d.unit)] : (d.unit ? ['Definition', escH(d.unit)] : null),
