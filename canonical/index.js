@@ -9,7 +9,7 @@
 // Adapters live in ./adapters (one per payload family); see each file's header for the field mapping.
 import fs from 'node:fs';
 import path from 'node:path';
-import { SCHEMA_VERSION, buildMetadata, buildStats, isBlocked, isObj, makeRel, normalizeReport } from './common.js';
+import { SCHEMA_VERSION, buildMetadata, buildStats, isBlocked, isObj, makeRel, normalizeReport, L } from './common.js';
 import * as sca from './adapters/sca.js';
 import * as sast from './adapters/sast.js';
 import * as cloud from './adapters/cloud.js';
@@ -112,7 +112,7 @@ export function nativeBaseline(prev) {
 const diffEntry = (f) => ({
   finding_id: f.finding_id,
   rule_id: f.rule_id ?? null,
-  title: f.title ?? null,
+  title: L(f.title),   // a language object ({ en: … }); a report written earlier holds a plain string
   severity: f.severity ?? 'unknown',
   type: f.type ?? null,
   status: f.status ?? null,
@@ -179,7 +179,7 @@ function withFindingDiffs(own, previous, canon, opts) {
 export function observationDiffs(previousPayload, payload, opts = {}) {
   try {
     const obs = (p) => (isCanonicalReport(p) ? p : toCanonical(p, opts)).findings.filter((f) => f.details && f.details.observation === true)
-      .map((f) => ({ finding_id: f.finding_id, rule: f.rule_id, title: f.title, severity: f.severity, type: f.type }));
+      .map((f) => ({ finding_id: f.finding_id, rule: f.rule_id, title: L(f.title), severity: f.severity, type: f.type }));
     const before = new Map(obs(previousPayload).map((e) => [e.finding_id, e])), after = new Map(obs(payload).map((e) => [e.finding_id, e]));
     return {
       new: [...after].filter(([k]) => !before.has(k)).map(([, e]) => e),

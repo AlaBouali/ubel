@@ -13,7 +13,7 @@
 //   observations               sha256 of what they are about (app + artifact [+ origin]), never a pid or a count (see below)
 // parent_component_id   api / tool / process → the app · listening socket → the process · a module finding with no app → the scanned artifact
 import path from 'node:path';
-import { arr, isObj, first, mkFinding, observe, mkInventory, depName, makeRel, uniq, applyFindingStatus, dedupeInventory, failOnPredicate, listenerRisk, isLoopback, sha, TYPES, isFindingType } from '../common.js';
+import { arr, isObj, first, mkFinding, observe, mkInventory, depName, makeRel, uniq, applyFindingStatus, dedupeInventory, failOnPredicate, listenerRisk, isLoopback, sha, TYPES, isFindingType, plainText } from '../common.js';
 import { catalogType } from '../../mobile/lib/rules.js';
 import '../../package/lib/rules.js';   // the package and MCP catalogs register their rules in the shared table (mobile/lib/rules.js) when imported
 import '../../mcp/lib/rules.js';
@@ -454,7 +454,7 @@ export function restore(c) {
   const si = c.metadata?.scan_info || {}, st = c.stats || {}, src = st.source || {}, pol = c.policy || {};
   // the module's own findings: not a dependency's advisory (`vuln` is a source vulnerability here; only canonical files written long ago used it for an advisory)
   const own = (f) => ![TYPES.INFECTION, TYPES.SC_VULN, TYPES.SC_INFECTION].includes(f.type);
-  const cat = (k) => arr(c.findings).filter((f) => own(f) && f.details?.category === k).map((f) => f.details);
+  const cat = (k) => arr(c.findings).filter((f) => own(f) && f.details?.category === k).map((f) => plainText(f.details));
   // a scope is { scope_id, type, name, status, details }; a file written before that has the target's fields on the scope itself
   const s0 = arr(c.scopes).find((s) => s.type === 'artifact' || s.type === 'mcp') || {};
   const { type: _t, name, status: _st, scope_id: _id, details: sd, ...flat } = s0;

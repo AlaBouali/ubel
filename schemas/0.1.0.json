@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/arcane-spark/ubel-node/schemas/0.1.0.json",
   "title": "UBEL canonical report 0.1.0",
-  "description": "The canonical report every UBEL scanner writes (latest.<tag>.json / report.<tag>.json), whatever the family. canonical/index.js toCanonical() produces it and canonical/common.js normalizeReport() guarantees it; canonical/SCHEMA.md explains every field. Not expressible in JSON Schema, but also guaranteed: findings[].finding_id, inventory[].component_id and scopes[].scope_id are unique within a report; every finding's affected_component_id + affected_component_type is an inventory entry of the same report; every non-null parent_component_id is a component_id of the same report; metadata.scan_info.is_blocked === !policy.decision.allowed. `details` objects are each module's own record and are not described here.",
+  "description": "The canonical report every UBEL scanner writes (latest.<tag>.json / report.<tag>.json), whatever the family. canonical/index.js toCanonical() produces it and canonical/common.js normalizeReport() guarantees it; canonical/SCHEMA.md explains every field. Not expressible in JSON Schema, but also guaranteed: findings[].finding_id, inventory[].component_id and scopes[].scope_id are unique within a report; every finding's affected_component_id + affected_component_type is an inventory entry of the same report; every non-null parent_component_id is a component_id of the same report; metadata.scan_info.is_blocked === !policy.decision.allowed. `details` objects are each module's own record and are not described here. findings[].title, description and remediation are language objects ($defs/i18nText).",
   "type": "object",
   "required": [
     "schema",
@@ -48,7 +48,7 @@
         "object",
         "null"
       ],
-      "description": "The module's own comparison with its previous run; its shape differs per family (treat as details). `diffs.canonical` is the uniform one: every finding of the report (observations and false positives included) compared with the previous report by finding_id, as { basis, previous, counts, new[], existing[], fixed[] }; new + existing is the number of findings in the report."
+      "description": "The module's own comparison with its previous run; its shape differs per family (treat as details). `diffs.canonical` is the uniform one: every finding of the report (observations and false positives included) compared with the previous report by finding_id, as { basis, previous, counts, new[], existing[], fixed[] } (each entry's `title` is a language object like a finding's); new + existing is the number of findings in the report."
     },
     "threat_intel": {
       "type": [
@@ -88,7 +88,7 @@
     },
     "details": {
       "type": "object",
-      "description": "The module's own record (family-specific)."
+      "description": "The module's own record (family-specific). In a finding's details, the keys title, description, remediation and fix — where the module's record has them — are language objects ($defs/i18nText), like the finding's own title / description / remediation; every other key is the module's own."
     },
     "severity": {
       "enum": [
@@ -451,6 +451,8 @@
         "finding_id",
         "rule_id",
         "title",
+        "description",
+        "remediation",
         "affected_component_id",
         "affected_component_name",
         "affected_component_type",
@@ -476,10 +478,37 @@
           "description": "the check / rule; for a dependency advisory \"<advisory>-<ecosystem>-<name>@<version>\" in every family"
         },
         "title": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "oneOf": [
+            {
+              "$ref": "#/$defs/i18nText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "what it is, in a short line; a language object (never hash or compare it: finding_id does not depend on it)"
+        },
+        "description": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/i18nText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "the prose explanation of the finding, from the module's record (details); null when it has none"
+        },
+        "remediation": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/i18nText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "the prose fix, from the module's record (details); null when it has none (an advisory's fixed versions are data in details)"
         },
         "affected_component_id": {
           "type": "string",
@@ -1035,6 +1064,24 @@
         }
       },
       "additionalProperties": true
+    },
+    "i18nText": {
+      "type": "object",
+      "description": "Report text that can be translated: { \"<BCP 47 tag>\": \"<text>\" }. `en` is always present; further keys are added as languages are. A reader shows the language it was asked for, then `en`.",
+      "required": [
+        "en"
+      ],
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      },
+      "properties": {
+        "en": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
     }
   }
 }

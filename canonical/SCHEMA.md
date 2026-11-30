@@ -30,7 +30,9 @@ next to it is the tool (`npm`, `analyze`, `url`, `mobile` …). Route on `scan_f
 |---|---|---|
 | `finding_id` | 32-hex string | **Unique in the report and stable across scans**: derived from what the finding is and what it is about, never from a line number, a pid, a count or a position. The same issue on the same thing has the same id in the next scan, so triage state (assignee, status, comments) can be keyed on it. Two findings that would share an id (the same rule firing twice at the same place) are numbered in report order; the first keeps the plain id. |
 | `rule_id` | string | the check / rule / advisory rule (`<advisory>-<ecosystem>-<name>@<version>` for a dependency advisory, in every family) |
-| `title` | string | |
+| `title` | language object \| null | what the finding is, in one line (**Translatable text**, below) |
+| `description` | language object \| null | the prose explanation, taken from the module's record (`details.description`; an advisory's `summary`); null when it has none |
+| `remediation` | language object \| null | the prose fix (`details.fix` / `details.remediation`); null when it has none (an advisory's fixed versions are data in `details`, not prose) |
 | `affected_component_id` | string | **never null**; with `affected_component_type` it is always an inventory entry of the same report |
 | `affected_component_type` | string | the type of that inventory entry |
 | `affected_component_name` | string | display name (can be more specific than the inventory name, e.g. `file:line`) |
@@ -44,6 +46,22 @@ next to it is the tool (`npm`, `analyze`, `url`, `mobile` …). Route on `scan_f
 
 How each family derives `finding_id` is written at the top of its adapter (`adapters/*.js`). Across families: the same advisory on the
 same package (`sha256("<advisory>-<ecosystem>-<name>@<version>")`) has the same id in the SCA, EASM and app-scan reports.
+
+## Translatable text
+
+`title`, `description` and `remediation` of a finding, and the `title` of every `diffs.canonical` / `diffs.observations` entry, are **language objects**: `{ "en": "…" }`, keyed
+by BCP 47 tag (`$defs/i18nText` in the JSON Schema). `en` is always present; a translation is one more key (`{ "en": "…", "fr": "…" }`). A reader shows the language it
+was asked for, then `en`, then any text. `description` and `remediation` are `null` (not an empty object) when the finding has none.
+
+* Never hash, compare, sort or match on the text: `finding_id` comes from the rule, the component and the location (`common.js textOf()` is what the fallback id uses), so it is
+  the same in every language and in the next scan.
+* `common.js L()` builds the object (a plain string becomes `{ "en": … }`); `normalizeReport()` is the one place that does it, so adapters and modules keep writing plain strings.
+* The same goes for a finding's `details`: its `title`, `description`, `remediation` and `fix` keys, **where the module's record has them** (as non-empty strings), are language objects too
+  (`common.js translatable()`); a missing, null or empty value stays as it is, and every other key of `details` is the module's own and is unchanged. Only these top-level keys are
+  converted: text nested deeper (a per-occurrence `remediation`, an advisory's `references`) is not. `plainText()` turns a record back into the module's own shape for code that needs it.
+* Not translated yet: `executive_summary`, inventory / scope `details`, and the HTML's own labels.
+* A report written before this holds plain strings: readers treat a string as `{ "en": string }`.
+* The HTML keeps the objects on `f.i18n` and shows `f.title` / `f.description` / `f.remediation` in the current language (`client/i18n.js`, `UBEL_I18N.setLang(tag)`).
 
 ## Inventory entry
 
@@ -101,5 +119,5 @@ in the newer = new, only in the older = fixed. The same works for `component_id`
 positives included, whatever the severity): `{ basis: "finding_id", previous: { report_id, generated_at, bundle }, counts, new: [], existing: [], fixed: [] }`.
 `new` + `existing` is always exactly `findings.length` (the Findings tab's count), and `counts.by_severity[<level>]` holds `{ new, existing, fixed }`
 for each level (`infection` for `sc_infection` findings), so a dashboard can read the numbers without walking the lists. Each entry is
-`{ finding_id, rule_id, title, severity, type, status, observation, affected_component_name }`; `fixed` entries come from the previous report.
+`{ finding_id, rule_id, title, severity, type, status, observation, affected_component_name }` (`title` is a language object, like a finding's); `fixed` entries come from the previous report.
 It is absent when there is no previous report of the same asset. The Diffs tab draws its severity cards from it.

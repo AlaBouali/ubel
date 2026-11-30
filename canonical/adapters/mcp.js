@@ -32,7 +32,7 @@
 //             count); two findings that share all of it are numbered in report order by common.js normalizeReport.
 // type:       from the rule's own catalog entry (mcp/lib/rules.js), as for every app scanner.
 import path from 'node:path';
-import { arr, isObj, first, mkFinding, observe, mkInventory, makeRel, uniq, applyFindingStatus, dedupeInventory, failOnPredicate, listenerRisk, isLoopback, depName, sha, TYPES } from '../common.js';
+import { arr, isObj, first, mkFinding, observe, mkInventory, makeRel, uniq, applyFindingStatus, dedupeInventory, failOnPredicate, listenerRisk, isLoopback, depName, sha, TYPES, plainText } from '../common.js';
 import { resolveType, isDepAdvisory } from './appscan.js';
 import '../../package/lib/rules.js';   // the package and MCP catalogs register their rules in the shared table (mobile/lib/rules.js) when imported
 import '../../mcp/lib/rules.js';
@@ -478,7 +478,7 @@ export function translate(p, opts, H) {
 // (mobile/lib/report.js buildHtml) for the executive-summary section, which that template renders on the server.
 export function restore(c) {
   const si = c.metadata?.scan_info || {}, st = c.stats || {}, src = st.source || {}, pol = c.policy || {};
-  const cat = (k) => arr(c.findings).filter((f) => f.details?.category === k && ![TYPES.INFECTION, TYPES.SC_VULN, TYPES.SC_INFECTION].includes(f.type)).map((f) => f.details);
+  const cat = (k) => arr(c.findings).filter((f) => f.details?.category === k && ![TYPES.INFECTION, TYPES.SC_VULN, TYPES.SC_INFECTION].includes(f.type)).map((f) => plainText(f.details));
   const s0 = arr(c.scopes).find((s) => s.type === 'mcp') || {};
   const { type: _t, name, status: _st, scope_id: _id, details: sd, ...flat } = s0;
   const { target_type, target_status, ...target } = { ...flat, ...(sd || {}) };

@@ -134,6 +134,7 @@ export async function generateCanonicalHtml(canon, opts = {}) {
         </div>
     </div>
     <script>const CANON = ${forScript(canon)};</script>
+    <script>${read('i18n.js')}</script>
     ${((bundle === 'appscan' || bundle === 'mcp') && (canon.findings || []).some((f) => f.type === 'sc_vuln' || f.type === 'sc_infection')) || bundle === 'posture' && ((canon.findings || []).some((f) => f.type === 'sc_vuln' || f.type === 'sc_infection') || (canon.inventory || []).some((c) => c.type === 'dependency' && c.details && c.details.state && String(c.details.id || '').startsWith('pkg:'))) ? `<script>${read('scvuln.js')}</script>` : ''}
     <script>${read('diffs.js')}</script>
     <script>${read(`${bundle}.js`)}</script>

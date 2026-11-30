@@ -50,7 +50,7 @@
   var FIND = {
     sc_vulnerability: function (f, d) {
       return kv([['Advisory', f.rule_id], ['Aliases', d.aliases], ['CVSS score', d.severity_score], ['CVSS vector', d.severity_vector], ['Published', d.published], ['Modified', d.modified], ['Source', d.source], ['CWEs', d.cwes], ['Release confidence', d.release_confidence && (d.release_confidence.level || d.release_confidence)]])
-        + section('Summary', para(d.summary || d.details || d.description))
+        + section('Summary', para(f.description || d.summary || d.details || d.description))
         + section('Fix', kv([['Fixed versions', d.fixed_versions], ['Suggested fixes', (d.fixes || []).map(function (x) { return typeof x === 'string' ? x : JSON.stringify(x); })]]))
         + section('References', (d.references || []).length ? '<ul class="text-xs space-y-1">' + d.references.slice(0, 15).map(function (r) { return '<li>' + link(typeof r === 'string' ? r : (r.url || '')) + '</li>'; }).join('') + '</ul>' : (d.url ? link(d.url) : ''));
     },
@@ -62,40 +62,40 @@
       var loc = (d.file || d.artifact || '') + (d.line != null ? ':' + d.line : '') + (d.startLine != null && d.line == null ? ':' + d.startLine : '');
       var t = d.taint || null;
       return kv([['Rule', f.rule_id], ['Class', d.vuln_class], ['Location', loc], ['Chunk', d.chunk_id], ['Language', d.language], ['CWE', d.cwe], ['MASVS', d.masvs], ['Origin', d.origin], ['Detection', d.detection], ['Verified valid', d.is_valid], ['Scan mode', d.scan_mode]])
-        + section('Description', para(d.description))
+        + section('Description', para(f.description || d.description))
         + section('Code', code(d.code_snippet))
         + section('Evidence', Array.isArray(d.evidence) && d.evidence.length ? '<ul class="text-xs mono space-y-1">' + d.evidence.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul>' : '')
         + (t ? section('Taint trace', kv([['Reachable', t.reachable], ['Sanitized', t.sanitized], ['Bypassed', t.bypassed], ['Exploitable', t.exploitable], ['Flow', t.flow_path]]) + '<div class="mt-2">' + para(t.reasoning || t.rationale) + '</div>') : '')
-        + section('Remediation', para(d.fix || d.remediation));
+        + section('Remediation', para(f.remediation || d.fix || d.remediation));
     },
     secret: function (f, d) {
       var loc = (d.file_path || d.file || d.artifact || d.target || d.url || '') + (d.line != null ? ':' + d.line : '') + (d.column_start != null ? ':' + d.column_start : '');
       return '<div class="mb-4 p-3 rounded-lg border border-red-500/40 text-sm text-red-300">A credential was exposed. Rotate it; removing it from the source does not revoke it.</div>'
         + kv([['Rule', f.rule_id], ['Type', d.secret_type || d.title], ['Category', d.category], ['Location', loc], ['Preview (redacted)', d.match_preview], ['Fingerprint', d.fingerprint || f.finding_id], ['Chunk', d.chunk_id], ['History only', d.history_only], ['MASVS', d.masvs], ['CWE', d.cwe]])
-        + section('Description', para(d.description))
+        + section('Description', para(f.description || d.description))
         + section('Code', code(d.code_snippet))
         + section('Evidence', Array.isArray(d.evidence) && d.evidence.length ? '<ul class="text-xs mono space-y-1">' + d.evidence.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul>' : '')
-        + section('Remediation', para(d.remediation || d.fix));
+        + section('Remediation', para(f.remediation || d.remediation || d.fix));
     },
     misconfiguration: function (f, d) {
       var occ = Array.isArray(d.occurrences) ? d.occurrences : [];
       return kv([['Rule', f.rule_id], ['Resource', d.resource || d.target || f.affected_component_id], ['Provider', d.provider], ['Service', d.service], ['Region', d.region], ['Scope / namespace', d.scope], ['Area', d.area], ['Category', d.category], ['MASVS', d.masvs], ['CWE', d.cwe], ['Action', d.action], ['Artifact', d.artifact]])
-        + section('Description', para(d.description))
+        + section('Description', para(f.description || d.description))
         + section('Evidence', Array.isArray(d.evidence) && d.evidence.length ? '<ul class="text-xs mono space-y-1">' + d.evidence.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul>' : '')
         + section('Occurrences', occ.length ? table(['Target', 'Severity', 'Detail'], occ.map(function (o) { return '<tr><td class="px-4 py-2 mono text-xs">' + esc(o.target || o.url) + '</td><td class="px-4 py-2">' + sevBadge(o.severity) + '</td><td class="px-4 py-2 text-xs text-neutral-300">' + esc(o.description) + '</td></tr>'; })) : '')
-        + section('Remediation', para(d.remediation || (occ[0] && occ[0].remediation)));
+        + section('Remediation', para(f.remediation || d.remediation || (occ[0] && occ[0].remediation)));
     },
     hardening: function (f, d) {
       return kv([['Check', f.rule_id], ['Area', d.area], ['Resource', d.resource || f.affected_component_id], ['Scope', d.scope], ['MASVS', d.masvs], ['CWE', d.cwe], ['Artifact', d.artifact]])
-        + section('Description', para(d.description))
+        + section('Description', para(f.description || d.description))
         + section('Evidence', Array.isArray(d.evidence) && d.evidence.length ? '<ul class="text-xs mono space-y-1">' + d.evidence.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul>' : '')
-        + section('Remediation', para(d.remediation));
+        + section('Remediation', para(f.remediation || d.remediation));
     },
     behaviour: function (f, d) {
       return kv([['Rule', f.rule_id], ['Application', f.affected_component_name], ['Artifact', d.artifact], ['Origin', d.origin], ['MASVS', d.masvs], ['CWE', d.cwe]])
-        + section('Description', para(d.description))
+        + section('Description', para(f.description || d.description))
         + section('Evidence', Array.isArray(d.evidence) && d.evidence.length ? '<ul class="text-xs mono space-y-1">' + d.evidence.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul>' : '')
-        + section('Remediation', para(d.remediation));
+        + section('Remediation', para(f.remediation || d.remediation));
     }
   };
   FIND.mal = FIND.code;

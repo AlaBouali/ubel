@@ -122,9 +122,9 @@ function cnFindingModal(f) {
   const sec = function (t, inner) { return '<div><h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-3">' + cnEsc(t) + '</h4>' + inner + '</div>'; };
   document.getElementById('modal-body').innerHTML = '<div class="space-y-6"><div><div class="flex items-center gap-3 mb-2 flex-wrap">' + cnSevBadge(f.severity) + cnTypeChip(f.type) + cnStatusCell(f) + (f.violate_policy ? '<span class="text-red-400 text-xs font-semibold">POLICY VIOLATION</span>' : '') + '</div>'
     + '<h2 class="text-xl font-bold pr-8">' + cnEsc(f.title) + '</h2><p class="mono text-[11px] text-neutral-500 break-all">' + cnEsc(f.rule_id) + (f.affected_component_name ? ' · ' + cnEsc(f.affected_component_name) : '') + '</p></div>'
-    + (d.description ? sec('Description', para(d.description)) : '')
+    + ((f.description || d.description) ? sec('Description', para(f.description || d.description)) : '')
     + (ev.length ? sec('Evidence', '<ul class="bg-neutral-900 rounded-lg p-3 border border-neutral-800 mono text-[11px] text-neutral-300 space-y-1">' + ev.slice(0, 60).map(function (e) { return '<li class="break-all">' + cnEsc(typeof e === 'object' ? JSON.stringify(e) : e) + '</li>'; }).join('') + '</ul>') : '')
-    + (d.remediation ? sec('Remediation', para(d.remediation)) : '')
+    + ((f.remediation || d.remediation) ? sec('Remediation', para(f.remediation || d.remediation)) : '')
     + (scalars.length ? '<div class="grid grid-cols-2 md:grid-cols-4 gap-3">' + scalars.map(function (k) { return '<div class="bg-neutral-900 rounded-lg p-3 border border-neutral-800"><p class="text-[10px] uppercase text-neutral-500 font-bold mb-1">' + cnEsc(cnTitle(k)) + '</p><p class="mono text-xs break-all">' + cnEsc(d[k]) + '</p></div>'; }).join('') + '</div>' : '')
     + nested.map(function (k) { return sec(cnTitle(k), '<div class="bg-neutral-900 rounded-lg p-3 border border-neutral-800"><pre class="mono text-[11px] text-neutral-300 whitespace-pre-wrap break-all">' + cnEsc(JSON.stringify(d[k], null, 2)) + '</pre></div>'); }).join('') + '</div>';
   document.getElementById('modal-overlay').style.display = 'flex';

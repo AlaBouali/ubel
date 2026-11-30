@@ -141,6 +141,63 @@ export function listenerRisk(address, port) {
 // one in for a finding that has none.
 // An *observation* (observe() below) is a finding for something that is normal or merely informative: a passed check, a capability,
 // a running process, an open port. It never makes its component 'vulnerable' and never violates the policy.
+/**
+ * Report text that can be translated. title / description / remediation of a finding are `{ "<lang>": "<text>" }` objects (BCP 47 tags);
+ * `en` is always there, more keys are added as languages are. A plain string is read as the default language (`en`), so a report written
+ * before this existed still loads. Never hash or compare the text: ids come from rule_id / component / location, not from a title.
+ */
+export const DEFAULT_LANG = 'en';
+export function L(v, lang = DEFAULT_LANG) {
+  if (v == null || v === '') return null;
+  if (isObj(v)) {
+    const o = {};
+    for (const [k, x] of Object.entries(v)) if (typeof x === 'string' && x !== '') o[k] = x;
+    return Object.keys(o).length ? o : null;
+  }
+  return { [lang]: String(v) };
+}
+/** The text of a string or a language object in one language (default `en`, then any); '' when there is none. Use it wherever the text goes into a hash or a comparison. */
+export function textOf(v, lang = DEFAULT_LANG) {
+  if (v == null) return '';
+  if (!isObj(v)) return String(v);
+  if (typeof v[lang] === 'string') return v[lang];
+  if (typeof v[DEFAULT_LANG] === 'string') return v[DEFAULT_LANG];
+  const k = Object.keys(v).find((x) => typeof v[x] === 'string');
+  return k ? v[k] : '';
+}
+/** The keys of a finding's `details` that hold translatable prose, when the module's record has them (as strings). */
+export const TEXT_KEYS = ['title', 'description', 'remediation', 'fix'];
+/** `details` with its translatable keys as language objects (a missing, empty or non-string value is left as it is). The module's other keys are untouched. */
+export function translatable(details) {
+  if (!isObj(details)) return details ?? {};
+  const o = { ...details };
+  for (const k of TEXT_KEYS) if (typeof o[k] === 'string' && o[k] !== '') o[k] = L(o[k]);
+  return o;
+}
+/** The reverse, for code that needs the module's own record back (restore(), a native diff): language objects become plain text in the default language. */
+export function plainText(details) {
+  if (!isObj(details)) return details;
+  const o = { ...details };
+  for (const k of TEXT_KEYS) if (isObj(o[k])) o[k] = textOf(o[k]);
+  return o;
+}
+const txt = (v) => (typeof v === 'string' && v.trim() !== '' ? v : null);
+const firstTxt = (...vs) => { for (const v of vs) { const t = txt(v); if (t) return t; } return null; };
+const ADVISORY_TYPES = new Set([TYPES.SC_VULN, TYPES.SC_INFECTION]);
+const CODE_TYPES = new Set([TYPES.VULN, TYPES.MAL]);
+/** The finding's prose description, from the module's record (the same field its own modal shows); null when it has none. */
+export function descriptionOf(f) {
+  const d = isObj(f?.details) ? f.details : null;
+  if (!d) return null;
+  return ADVISORY_TYPES.has(f.type) ? firstTxt(d.summary, d.details, d.description) : firstTxt(d.description, d.summary);
+}
+/** The finding's prose remediation, from the module's record; null when it has none (an advisory's fixed versions are data, not prose). */
+export function remediationOf(f) {
+  const d = isObj(f?.details) ? f.details : null;
+  if (!d || ADVISORY_TYPES.has(f.type)) return null;
+  return CODE_TYPES.has(f.type) ? firstTxt(d.fix, d.remediation) : firstTxt(d.remediation, d.fix);
+}
+
 export function mkFinding(o) {
   const f = {};
   if (o.finding_id) f.finding_id = o.finding_id;
@@ -437,13 +494,15 @@ export function normalizeReport(t, opts = {}) {
   const seenId = new Map();
   const outFindings = findings.map((f) => {
     const observation = isObservation(f);
-    const base = f.finding_id || sha('finding', f.type, f.rule_id, f.affected_component_id, f.title);
+    const base = f.finding_id || sha('finding', f.type, f.rule_id, f.affected_component_id, textOf(f.title));
     const n = seenId.get(base) ?? 0;
     seenId.set(base, n + 1);
     return {
       finding_id: n ? sha(base, n) : base,   // the same finding twice at the same place: numbered in report order, the first keeps the plain id
       rule_id: f.rule_id ?? null,
-      title: f.title ?? f.rule_id ?? null,
+      title: L(f.title ?? f.rule_id ?? null),
+      description: L(f.description ?? descriptionOf(f)),
+      remediation: L(f.remediation ?? remediationOf(f)),
       affected_component_id: f.affected_component_id,
       affected_component_name: f.affected_component_name ?? f.affected_component_id,
       affected_component_type: f.affected_component_type,
@@ -453,7 +512,7 @@ export function normalizeReport(t, opts = {}) {
       status: f.status ?? STATUS.REACHABLE,
       type: f.type,
       observation,
-      details: f.details ?? {},
+      details: translatable(f.details),   // the module's record; its title / description / remediation, where it has them, are language objects like the top-level ones
     };
   });
 
