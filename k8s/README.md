@@ -88,9 +88,9 @@ Written like every UBEL scan (`report.k8s.json` / `report.k8s.html` in the histo
 Dashboard, Executive Summary, Findings, Compliance (findings per control + check posture per framework), **Diffs**, **Stats** and Scan Info
 (target, options, coverage caveats, full check catalogue). Findings are grouped by **area** and by **namespace** (the report's *scope*).
 
-**Diffs** compare with the previous report **of the same cluster** (reports of other clusters sharing the asset folder are ignored). Findings are
-matched on area + check + resource + namespace; checks that were not evaluated both times and namespaces that were not scanned both times are
-left out so they never read as "fixed", and a note says so.
+**Diffs** compare with the previous report **of the same cluster** (reports of other clusters sharing the asset folder are ignored), on the canonical report
+alone: every finding is new, existing or fixed, matched by `finding_id` (the check and the resource, `<namespace>/<kind>/<name>`). "Fixed" means "not in this
+report", so a check that was not evaluated, or a namespace that was not scanned, this time reads as fixed: compare scans made with the same options.
 
 Workloads are audited once: a Pod owned by a ReplicaSet / StatefulSet / DaemonSet / Job is covered through its controller's pod template, and
 container settings are merged with pod-level settings the way Kubernetes does. Finding resources look like `Deployment/web[nginx]` with the namespace as scope.

@@ -260,7 +260,7 @@ const k = "..."; // ubel:ignore[aws-access-key-id]
 // ubel:ignore-next-line
 ```
 
-Every finding carries a `fingerprint` in the JSON report — a hash of rule id, path and the secret, stable across line moves and never containing the secret itself — so a finding can be accepted by adding its `fingerprint:` line. The scan result also reports `suppressed` (how many findings the ignore rules dropped). The CLI's `ubel-secrets --write-baseline`, which writes these lines for you, is not available in the extension.
+Every finding carries a `fingerprint` in the JSON report (`findings[].details.fingerprint`) — a hash of rule id, path and the secret, stable across line moves and never containing the secret itself — so a finding can be accepted by adding its `fingerprint:` line. The scan result also reports `suppressed` (how many findings the ignore rules dropped). The CLI's `ubel-secrets --write-baseline`, which writes these lines for you, is not available in the extension.
 
 The builtin allow-list still skips paths containing `test`/`example` and secrets whose text contains "example"; `unallow:tests` / `unallow:examples` turn those off. The per-rule allow-lists of the database-connection-string rules are part of the rule, so `unallow:` does not affect them; switch one off with `rule:<id>`.
 
@@ -542,7 +542,7 @@ Suggestions are computed only when vulnerability lookups ran, so they are absent
 
 **JSON**
 
-Each inventory item in the JSON report carries a `suggested_fixes` object:
+Each inventory item in the JSON report carries a `suggested_fixes` object (`inventory[].details.suggested_fixes`):
 
 ```json
 {
@@ -720,7 +720,7 @@ Source files are scanned for ecosystem-appropriate import patterns:
 | Flutter / Dart | `.dart` | `import 'package:<pkg>/…'`, `export 'package:<pkg>/…'` |
 | Swift | `.swift` `.m` `.mm` `.h` | `import <Module>`, `@import <Module>`, `#import <Module/…>` |
 
-Reachability results appear in the **Vulnerabilities** tab of the HTML report and in the machine-readable JSON report. Each vulnerability record includes a `reachability` object:
+Reachability results appear in the **Vulnerabilities** tab of the HTML report and in the machine-readable JSON report. Each vulnerability finding carries a `reachability` object (`findings[].details.reachability`):
 
 ```json
 {
@@ -802,7 +802,7 @@ Run standalone via **UBEL: Scan project for License Compliance** (`Ctrl+Alt+L`) 
 }
 ```
 
-The top-level `stats.license_stats` field summarizes the whole inventory:
+The `stats.source.license_stats` field summarizes the whole inventory:
 
 ```json
 {
@@ -887,29 +887,21 @@ The top-level `compliance_summary` field aggregates every vulnerability and secr
 **Output**
 
 - **HTML report**: a dedicated **Compliance** tab with one card per framework (control breakdown + finding counts), plus a Compliance Frameworks section in each vulnerability's detail modal.
-- **JSON report**: a `compliance` object on every vulnerability and secrets finding, plus a report-level `compliance_summary` aggregating all findings into per-framework, per-control counts.
+- **JSON report**: a `details.compliance` object on every vulnerability and secrets finding (`findings[]`), plus a report-level `compliance_summary` aggregating all findings into per-framework, per-control counts.
 - **SARIF report**: `compliance_categories` / `compliance_frameworks` on each rule, and the full `compliance` object on each result — in both the dependency-vulnerability run and the secrets run.
 
 ---
 
 ## Diffs Against the Previous Report
 
-Project, extension and host-platform scans carry a `diffs` block in the JSON report, shown as the **Diffs** tab of the HTML report (between **Compliance** and **System Info**). It says what changed since the previous report of the same asset **and** the same scan type: a `sca` scan is compared only with an earlier `sca` scan, an `os_sca` scan only with an earlier `os_sca` scan, and so on for each editor's `<editor>_sca` scan. The previous report is read from the newest earlier zip of that type in the asset's history folder (`~/.ubel/history/<asset_id>/`, see [Reports](#reports)); a zip that can't be read is skipped in favour of the next older one. The SAST report carries its own `diffs` block, comparing code units, findings and per-framework findings with the previous `sast` report of the same asset.
+Project, extension and host-platform scans carry a `diffs` block in the JSON report, shown as the **Diffs** tab of the HTML report (between **Compliance** and **System Info**). It says what changed since the previous report of the same asset **and** the same scan type: a `sca` scan is compared only with an earlier `sca` scan, an `os_sca` scan only with an earlier `os_sca` scan, and so on for each editor's `<editor>_sca` scan. The previous report is the canonical JSON of the newest earlier zip of that type in the asset's history folder (`~/.ubel/history/<asset_id>/`, see [Reports](#reports)); a zip that can't be read is skipped in favour of the next older one.
 
-| What | Matched by | Lists |
-|---|---|---|
-| Dependencies | component id (a PURL; for Windows host scans, a CPE 2.3 string) | new / unchanged / removed |
-| Vulnerabilities | advisory id + affected component | new / still existing / fixed |
-| Secrets | rule id + file + masked match (not the line, which moves when the file is edited) | new / still existing / removed |
-| Compliance frameworks | the same keys as the vulnerabilities and secrets, grouped by each framework the finding maps to | new / existing / resolved, per framework |
+The comparison is made on the canonical report alone: every finding (vulnerabilities, secrets, license findings and observations) is matched by `finding_id` and is **new**, **existing** or **fixed**, and the Diffs tab draws one card per severity level with the three counts. How it works, what a finding is across scans, and the shape of `diffs.canonical` are in the SCA README's [Diffs against the previous report](../sca/README.md#diffs-against-the-previous-report). The SAST report is compared the same way.
 
-In the HTML report each count is a button that opens the list behind it. The compliance frameworks appear below the secrets, one card per framework (OWASP Top 10, PCI DSS, HIPAA, SOC 2, ISO/IEC 27001, NIST SP 800-53, GDPR, CIS Controls v8) that either report mapped findings to; its list shows each finding's type, id, severity, title, component or file, and the framework's control ids. A finding that maps to several frameworks is counted under each of them.
-
-- **An upgrade is a removal plus an addition.** The version is part of a component's id, so an upgraded package appears once under *removed* (old version) and once under *new* (new version). The same CVE on a second component is a *new* vulnerability.
-- **Secrets are compared only when both reports scanned for them.** Otherwise the secrets lists are omitted and the tab says so, so a scan without the secrets pass is never read as "all secrets removed". The compliance section then covers vulnerabilities only, and says so.
-- **Older previous reports.** A previous report from before compliance mapping existed has no per-framework data, so the compliance section is omitted rather than reporting every finding as new. A previous report that lists only advisory ids has its vulnerabilities compared by advisory id alone.
-- **First scan.** With no earlier report for the asset and scan type, the tab says there is nothing to compare against.
-- **Never blocks a scan.** If building the diff fails, the scan still completes and the tab is empty.
+- **An upgrade is a removal plus an addition.** The version is part of the advisory's finding id, so an upgraded package's vulnerabilities appear once as *fixed* (old version) and once as *new* (new version). The same CVE on a second component is a *new* vulnerability.
+- **Fixed means "not in this report".** A scan without the secrets pass reports the earlier secrets as fixed. Compare scans made with the same options.
+- **First scan.** With no earlier report for the asset and scan type there is no comparison, and the tab says there is nothing to compare against.
+- **Never blocks a scan.** If the comparison fails, the scan still completes and the report is written without it.
 
 ---
 
@@ -1034,7 +1026,7 @@ Each package is also tagged with the distro release it was read from (e.g. `alma
 
 ## Reports
 
-Every scan writes a self-contained interactive **HTML** report plus a machine-readable **JSON** file, and — depending on the scan type — a **SBOM** and **SARIF** file. A scan-type **tag** sits between the file name and the extension (`<file_name>.<tag>.<extension>`), so each command keeps its own set of files:
+Every scan writes a self-contained interactive **HTML** report plus a machine-readable **JSON** file (the [canonical report](../sca/README.md#the-report-canonical-json), the one format every UBEL scanner writes), and — depending on the scan type — a **SBOM** and **SARIF** file. A scan-type **tag** sits between the file name and the extension (`<file_name>.<tag>.<extension>`), so each command keeps its own set of files:
 
 | Command | `<tag>` | JSON | HTML | SBOM | SARIF |
 |---|---|---|---|---|---|

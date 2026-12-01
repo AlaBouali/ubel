@@ -23,7 +23,7 @@ This document's core is the `<engine> <mode>` firewall/SCA surface across every 
 - Atomic lockfile revert — originals are always restored on violation or error (npm/pnpm/bun/composer only — pip/uv/pipx/conda/apt/dnf/yum have no lockfile to revert, and cargo and poetry resolve in a scratch copy so the project is never modified before the scan passes — poetry's `install` also restores the original `pyproject.toml`/`poetry.lock` if the real install fails; see [Firewall Mechanics](#firewall-mechanics))
 - Disk-based lockfile backup under `.ubel/lockfiles/<timestamp>/` with manual recovery on failure (npm/pnpm/bun/composer only)
 - Dependency graph with introduced-by and parent tracking (all ecosystems except `uv`- and `conda`-sourced firewall scans, which report a flat package list — see [Firewall Mechanics § uv](#uv) and [§ conda](#conda); Swift and Flutter/Dart lockfiles don't record a dependency graph either, so those packages have no edges)
-- Automatic report generation: **JSON** + **HTML** + **SBOM** (CycloneDX) + **SARIF** per scan, named `<file_name>.<tag>.<ext>` (e.g. `latest.sca.json`, `latest.sca.cdx.json`; tags: `sca` and `docker_sca` for `health` scans, `os_sca` for host-OS health scans, `agent_sca` for `ubel-agent`, `vscode_sca` / `cursor_sca` / `vscodium_sca` for editor-extension scans, `<engine>_firewall` for `check`/`install` runs, `licenses`, `secrets`), plus `latest.<tag>.*` convenience links. Not every tag gets every format — SARIF is written only for `sca` / `docker_sca` / `agent_sca` / `<editor>_sca`, and `licenses` / `secrets` get JSON + HTML only; see [File naming](#file-naming-the-tag). For historic tracking, a zipped snapshot of these reports is generated and saved, too.
+- Automatic report generation: **JSON** + **HTML** + **SBOM** (CycloneDX) + **SARIF** per scan, named `<file_name>.<tag>.<ext>` (e.g. `latest.sca.json`, `latest.sca.cdx.json`; tags: `sca` and `docker_sca` for `health` scans, `os_sca` for host-OS health scans, `agent_sca` for `ubel-agent`, `vscode_sca` / `cursor_sca` / `vscodium_sca` for editor-extension scans, `<engine>_firewall` for `check`/`install` runs, `licenses`, `secrets`), plus `latest.<tag>.*` convenience links. Not every tag gets every format — SARIF is written only for `sca` / `docker_sca` / `agent_sca` / `<editor>_sca`, and `licenses` / `secrets` get JSON + HTML only; see [File naming](#file-naming-the-tag). The JSON and HTML are the **canonical report** — one format for every UBEL scanner, see [The report: canonical JSON](#the-report-canonical-json); the engine's own report object is an in-memory intermediate and is never saved. For historic tracking, a zipped snapshot of these reports is generated and saved, too.
 - **Diffs between scans** — `health` reports compare dependencies, vulnerabilities, secrets and per-compliance-framework findings with the asset's previous report of the same type (new / unchanged / removed), in the report's `diffs` block and its Diffs tab, for PURL and Windows (CPE) components alike; see [Diffs against the previous report](#diffs-against-the-previous-report)
 - Zero external runtime dependencies (Node.js stdlib only)
 - Complete compliant, and enriched SBOM Cyclonedx v1.6 files with full dependencies and vulnerabilities data in VEX
@@ -1538,7 +1538,7 @@ Each inventory item gets a `license_info` object:
 }
 ```
 
-The top-level `stats.license_stats` field summarizes the whole inventory:
+The `stats.source.license_stats` field (the engine's own `stats`, kept under `stats.source` in the saved report) summarizes the whole inventory:
 
 ```json
 {
@@ -1626,7 +1626,7 @@ The top-level `compliance_summary` field aggregates every vulnerability and secr
 ### Output
 
 - **HTML report**: a dedicated Compliance tab with one card per framework (control breakdown + finding counts), plus a Compliance Frameworks section in each vulnerability's detail modal.
-- **JSON report**: `compliance` on every vulnerability and secrets finding, plus the report-level `compliance_summary` described above.
+- **JSON report**: `details.compliance` on every vulnerability and secrets finding (`findings[]`), plus the report-level `compliance_summary` described above.
 - **SARIF 2.1.0**: `compliance_categories` / `compliance_frameworks` on each rule, and the full `compliance` object on each result — in both the dependency-vulnerability run and the secrets run.
 
 ---
@@ -1712,7 +1712,7 @@ const report = await SCA_scan({
 
 They're accepted and simply ignored for every other `engine` value — no need to omit them conditionally.
 
-When called this way, the banner and interactive console output are suppressed. The return value is the same machine-readable report object written to disk.
+When called this way, the banner and interactive console output are suppressed. The return value is the engine's own report object (what the canonical report is translated from) with `report_locations` added, not the file written to disk: read the file at `report_locations.json` for the canonical report, and see [The report: canonical JSON](#the-report-canonical-json) for where each field went.
 
 Re-scanning an SBOM is a separate entry point, `resbomScan()` — see [Re-scanning an SBOM § Programmatic use](#programmatic-use).
 
@@ -1738,6 +1738,21 @@ $HOME/.ubel/history/<asset_id>/
         report.<tag>.cdx.json
         report.<tag>.sarif.json
 ```
+
+### The report: canonical JSON
+
+`latest.<tag>.json` (and `report.<tag>.json` in the zip) is the **canonical report**, schema `0.1.0`: the one JSON format every UBEL scanner writes (SCA, SAST / malware, cloud, vm / k8s, runtime, EASM, mobile / binary / package, MCP), and `latest.<tag>.html` is rendered from it. The contract is [`canonical/SCHEMA.md`](../canonical/SCHEMA.md) (machine-readable: [`schemas/0.1.0.json`](../schemas/0.1.0.json)). The engine's own report object is never saved, so wherever this README names a field of a vulnerability, secret, package or the scan, this is where it is in the saved file:
+
+| In the engine's own report | In the canonical JSON |
+|---|---|
+| `vulnerabilities[]` (advisories), `secrets.findings[]`, and the license observations | `findings[]`. The engine's record is kept whole in the finding's `details` (`details.compliance`, `details.reachability`, `details.fingerprint`, `details.affected_dependency_sequences` …) |
+| `inventory[]` (packages, applications) | `inventory[]`. The engine's record is the entry's `details` (`details.suggested_fixes`, `details.license_info` …) |
+| `scan_info`, `tool_info`, `git_metadata` | `metadata.scan_info`, `metadata.tool_info`, `metadata.git_metadata`. `asset_id`, `asset_name`, `asset_type`, `machine_id` and `report_id` are in `metadata.scan_info` |
+| `stats` | `stats.source` (so `stats.source.license_stats`); `stats.findings` and `stats.inventory` are the uniform counts the canonical layer adds |
+| `policy`, `decision` | `policy.gate` and `policy.decision` (`allowed`, `reason`, `source`) |
+| `compliance_summary`, `executive_summary`, `diffs`, `threat_intel` | root keys of the same names; `diffs.canonical` is the uniform finding-by-finding comparison with the previous report |
+
+A finding's `title`, `description` and `remediation` (and the same keys of its `details`, where the record has them) are language objects, `{ "en": "…" }`, so a report can carry translations; see [Translatable text](../canonical/SCHEMA.md#translatable-text).
 
 ### File naming: the `<tag>`
 
@@ -1809,41 +1824,32 @@ For `ubel-apt`/`ubel-dnf`/`ubel-yum` specifically, the `latest.apt_firewall.*` c
 
 ### Diffs against the previous report
 
-`health`-mode reports carry a `diffs` block — shown as the **Diffs** tab of the HTML report — that says what changed since the previous report of the same asset and the same [tag](#file-naming-the-tag): an `os_sca` scan is compared only with an earlier `os_sca` scan, an `sca` scan only with an earlier `sca` scan. The previous report is read from the newest earlier `<timestamp>.<tag>.zip` in the asset's [history folder](#history-homeubelhistoryasset_id) (its `report.<tag>.json`); a zip that cannot be read is skipped in favour of the next older one. It is built before this scan's own zip is written, so the previous report is always an earlier one. Other modes (`check`, `install`, …) write `diffs: { "enabled": false }`.
+`health`-mode reports carry `diffs` — shown as the **Diffs** tab of the HTML report — that says what changed since the previous report of the same asset and the same [tag](#file-naming-the-tag): an `os_sca` scan is compared only with an earlier `os_sca` scan, an `sca` scan only with an earlier `sca` scan. The previous report is read from the newest earlier `<timestamp>.<tag>.zip` in the asset's [history folder](#history-homeubelhistoryasset_id) (its `report.<tag>.json`, the canonical report); a zip that cannot be read is skipped in favour of the next older one. It is read before this scan's own zip is written, so the previous report is always an earlier one. Other modes (`check`, `install`, …) write `diffs: { "enabled": false }`.
 
-| What | Matched by | Lists |
-|---|---|---|
-| Dependencies | component `id` (`components_ids` / `inventory[].id`) | new / unchanged / removed |
-| Vulnerabilities | advisory id + affected component (`affected_package_id`) | new / still existing / fixed |
-| Secrets | rule id + file + masked match — not the line, which moves when the file is edited | new / still existing / removed |
-| Compliance frameworks | the same keys as the vulnerabilities and secrets above, grouped by each framework the finding maps to | new / still existing / resolved, per framework |
+The comparison is made on the canonical report alone. Every finding of this report — vulnerabilities, secrets, license findings and observations alike, whatever their severity — is matched with the previous report's by `finding_id`: **new** (in this report only), **existing** (in both) or **fixed** (in the previous report only). `new` + `existing` is always the number of findings in the report (the Findings tab's count). The result is `diffs.canonical` (contract: [`canonical/SCHEMA.md`](../canonical/SCHEMA.md#following-a-finding-across-scans)), and the Diffs tab draws one card per severity level with the three counts; a count opens the list behind it.
 
-- **Component identity follows the id.** A component whose version changed has a different id, so it appears once under *removed* (old version) and once under *new* (new version). A vulnerability is the same finding only when both the advisory and the component match, so the same CVE on a second component is *new*.
-- **PURL and CPE ids.** Application ecosystems use PURLs (`pkg:npm/…`), Windows host scans use CPE 2.3 strings (`cpe:2.3:a:vendor:product:version:…`; see [Platform scanning (Windows)](#platform-scanning-windows)). The Name, Ecosystem and Version columns come from the report's `inventory`; when the previous report holds only `components_ids`, they are parsed from the id itself — from the PURL, or for a CPE from its product and version fields (ecosystem `windows`; `*` and `-` count as no value, and `\:` inside a field is unescaped).
-- **Older previous reports.** If the previous report has no `vulnerabilities` list (advisory ids only), vulnerabilities are compared by advisory id alone, on both sides.
-- **Secrets are compared only when both reports scanned for them.** Otherwise `secrets` is `null` and the HTML says so — a run without the secrets scan is never read as "all secrets removed".
-- **Compliance frameworks.** Below the secrets, the Diffs tab shows one card per framework (OWASP Top 10, …) that either report mapped findings to, with *New*, *Existing* and *Resolved* counts; clicking a count lists the findings (type, id, severity, title, component or file, and the framework's control ids). A finding is matched by the same key as in the vulnerability and secret diffs, so it counts under every framework it maps to. Secrets are included only when both reports scanned for them; otherwise the section covers vulnerabilities only and says so. If the previous report has no `compliance_summary` or no per-finding `vulnerabilities` list (it predates compliance mapping), `compliance` is `null` and the section is omitted, so an older report is never read as "everything is new".
-- **First report.** With no earlier report for the asset and tag, `previous` and `counts` are `null` and the tab says there is nothing to compare against.
-- **Failure.** If building the diff throws, the scan still completes: `diffs` is written empty with an `error` message and a warning is printed.
+- **What the same finding is across scans.** A vulnerability's `finding_id` comes from the advisory id and the component (`advisory-ecosystem-name@version`), a secret's from the rule, the file and the masked match — never from the line, which moves when the file is edited, and never from the text. A component whose version changed is a different component, so its vulnerabilities appear once as *fixed* (old version) and once as *new* (new version); the same CVE on a second component is *new*.
+- **Fixed means "not in this report".** The comparison does not know what a scan did not look at: a run without the secrets scan reports the earlier secrets as fixed. Compare scans made with the same options.
+- **False positives and observations are included** and carry their `status` / `observation` flag, so the counts agree with the Findings tab.
+- **First report.** With no earlier report for the asset and tag there is no `diffs.canonical`, and the tab says there is nothing to compare against.
+- **Failure.** If the comparison throws, the scan still completes: the report is written without `diffs.canonical` and a warning is printed.
+- **Older previous reports.** A previous report in the module's own format (written before the canonical report existed) is translated to the canonical format before it is compared.
 
 ```json
 "diffs": {
   "enabled": true,
-  "previous": { "report_id": "UBEL-os_sca-…", "generated_at": "2026-10-10T12:30:05.000Z", "bundle": "2026_10_10__12_30_05.os_sca.zip" },
-  "counts": { "new_deps": 1, "unchanged_deps": 14, "removed_deps": 1, "new_vulns": 0, "existing_vulns": 3, "fixed_vulns": 2 },
-  "deps":  { "new": [], "unchanged": [], "removed": [] },
-  "vulns": { "new": [], "existing": [], "fixed": [] },
-  "secrets": null,
-  "compliance": {
-    "includes_secrets": false,
-    "frameworks": [
-      { "id": "owasp_top10_2021", "name": "OWASP Top 10", "version": "2021", "new": [], "unchanged": [], "removed": [] }
-    ]
+  "previous": { "report_id": "UBEL-<tag>-…", "generated_at": "2026-10-10T12:30:05.000Z", "bundle": "2026_10_10__12_30_05.<tag>.zip" },
+  "canonical": {
+    "basis": "finding_id",
+    "previous": { "report_id": "UBEL-<tag>-…", "generated_at": "2026-10-10T12:30:05.000Z", "bundle": "2026_10_10__12_30_05.<tag>.zip" },
+    "counts": { "total": 17, "new": 2, "existing": 15, "fixed": 3, "observations": { "new": 0, "existing": 1, "fixed": 0 },
+                "by_severity": { "critical": { "new": 0, "existing": 1, "fixed": 0 }, "high": { "new": 1, "existing": 4, "fixed": 2 }, "…": {} } },
+    "new": [], "existing": [], "fixed": []
   }
 }
 ```
 
-Each entry has `name`, `ecosystem` and `version` (dependencies; vulnerabilities also carry the advisory `id`; secrets carry `id`, `title`, `severity`, `file_path`, `line` and `match_preview`). `counts` gains `new_secrets`, `unchanged_secrets` and `removed_secrets` when secrets were compared. Each framework's `new` / `unchanged` / `removed` entries have `kind` (`vuln` or `secret`), `id`, `title`, `severity`, `where` (`name@version` for a vulnerability, `file:line` for a secret) and `controls` (the framework's control ids, comma-separated); `compliance` is `null` when it cannot be compared (see above).
+Each entry of `new` / `existing` / `fixed` is `{ finding_id, rule_id, title, severity, type, status, observation, affected_component_name }` (`title` is a language object, like a finding's); `fixed` entries come from the previous report. Any other key of `diffs` is an empty leftover of the module's former own comparison and is not used.
 
 ### Asset id: `ubel_asset.json`
 
@@ -1862,7 +1868,7 @@ An **asset id is a random UUID v4 without hyphens** — 32 hex characters (case-
 - **Created on first use.** The first scan in a folder generates a random 32-hex id and a readable name; every later scan reads them back. The **id never changes**. Delete the file to start a fresh identity. It sits inside `.ubel/`, which UBEL already adds to `.gitignore` / `.dockerignore`, so it stays local by default. An existing file whose `asset_id` is not a valid `<uuid>` is replaced with a fresh one.
 - **`asset_name` is for people.** It is the repository name from `git remote get-url origin` when the folder is a git checkout (only the last path segment is used, so credentials in a remote URL are never stored), otherwise the folder's name (an editor's extensions folder is named `<editor>_extensions`). Edit it freely — UBEL never overwrites a name that is already there, and adds one to a file that has an id but no name.
 - **Files the history.** Zips go under `$HOME/.ubel/history/<asset_id>/`, so each asset's zips stay together instead of mixing in one flat folder.
-- **Written into every report.** The JSON report carries `asset_id`, `asset_name`, `asset_type` and the scanning machine's [`machine_id`](#machine-id-ubel_machinejson) — and a per-report [`report_id`](#report-id-report_id) — (SCA: in `scan_info`; SAST/malware: in `meta`; cloud and EASM: top level), and the HTML report shows them as *Asset*, *Asset ID* and *Asset type* next to the other scan details. The id is therefore in the zip's path *and* in the report inside it. Unlike the id and name, the type is **not stored in `ubel_asset.json`** — it is worked out from the scan that ran (see [Asset types](#asset-types-asset_type)).
+- **Written into every report.** The JSON report carries `asset_id`, `asset_name`, `asset_type` and the scanning machine's [`machine_id`](#machine-id-ubel_machinejson) — and a per-report [`report_id`](#report-id-report_id) — (in `metadata.scan_info`, the same place for every scanner), and the HTML report shows them as *Asset*, *Asset ID* and *Asset type* next to the other scan details. The id is therefore in the zip's path *and* in the report inside it. Unlike the id and name, the type is **not stored in `ubel_asset.json`** — it is worked out from the scan that ran (see [Asset types](#asset-types-asset_type)).
 - **`asset_type` says what kind of thing was scanned** — one of `codebase`, `cloud`, `easm`, `mobile`, `machine`, `agent`, `editor` or `docker`. It is defined once, in [Asset types](#asset-types-asset_type) below.
 - **Also in the SBOM and SARIF.** The CycloneDX SBOM (`*.cdx.json`) has `asset_id`, `asset_name` and `asset_type` among its `metadata.properties`. In SARIF (`*.sarif.json`) they are in the `properties` of every run — the main run, plus the secrets and license runs when present; `ubel-sast` / `ubel-mal` write them to their one run.
 - **Every CLI creates it if it doesn't exist, when it starts** — before any network call, install or LLM request, and for every mode, including ones that never write a report (`init`, `threshold`, `block-unknown`, `install-hook`, …) and `asset-id` itself. A new id is announced with one line on **stderr** (`[+] New asset id created: …`), so JSON on stdout stays clean; nothing is printed when it already existed. `--help` and `version` create nothing, and neither does a run with `--asset-id` (see below). `ubel-<cli> init` does the same explicitly and prints the id on stdout.
@@ -1881,7 +1887,7 @@ Every report also says **which machine produced it**. `$HOME/.ubel/ubel_machine.
 ```
 
 - **Id only — no name.** A random UUID v4 without hyphens (32 hex characters), never changed unless you run `set-machine-id`.
-- **Written into every report, of every scanner** (SCA, SAST/malware, cloud, EASM, licenses, secrets, docker): `machine_id` in the JSON (SCA: `scan_info`; SAST/malware: `meta`; cloud and EASM: top level), a `machine_id` property in the SBOM `metadata.properties` and the SARIF run `properties`, and *Machine ID* in the HTML scan-info panel. File names never contain it.
+- **Written into every report, of every scanner** (SCA, SAST/malware, cloud, EASM, licenses, secrets, docker): `machine_id` in the JSON (`metadata.scan_info`), a `machine_id` property in the SBOM `metadata.properties` and the SARIF run `properties`, and *Machine ID* in the HTML scan-info panel. File names never contain it.
 - **Not the asset id.** The asset id says *what* was scanned, the machine id *where* the scan ran. Only `ubel-apt` / `ubel-dnf` / `ubel-yum` use the machine id as their asset id as well.
 - **Commands (every CLI):** `get-machine-id [--json]` prints it (creating it if missing); `set-machine-id <id>` links the machine to an existing id (e.g. a reinstalled machine); `asset-id --machine` / `set-asset-id --machine` do the same.
 - **Upgrading:** earlier versions kept the machine tag in `$HOME/.ubel/ubel_asset.json`. If there is no `ubel_machine.json` yet, its id is copied over once, so existing OS zips (`history/os/<id>/` from earlier versions) stay with the same machine.
@@ -1915,7 +1921,7 @@ Three things to keep straight:
 
 - **Type is not mode.** The mode (`sca`, `os`, `url`, …) still names the history folder and the file tag; the type is what you filter on to ask "show me all cloud scans" or "all agent scans". `ubel-agent` and `ubel-platform` file under the `sca` mode but are typed `agent` and `machine`.
 - **The id belongs to the folder, the type to the scan.** `ubel_asset.json` holds only the id and name, so one folder shared by, say, `ubel-npm health` (`codebase`) and `ubel-cloud` (`cloud`) reports the same `asset_id` with two different `asset_type` values.
-- **Where it appears.** JSON report (`scan_info.asset_type` for SCA, `meta.asset_type` for SAST/malware, top-level `asset_type` for cloud and EASM), the *Asset type* row of the HTML report's scan details, the CycloneDX SBOM's `metadata.properties`, and the SARIF `properties` of every run.
+- **Where it appears.** JSON report (`metadata.scan_info.asset_type`, for every scanner), the *Asset type* row of the HTML report's scan details, the CycloneDX SBOM's `metadata.properties`, and the SARIF `properties` of every run.
 
 #### Reachability verdicts in the SBOM and SARIF (VEX)
 
@@ -1946,7 +1952,7 @@ UBEL-sca-3f6c2a9e1b7d4c589a426e0d8b5f7a13-bc7a66bc328541398ce34825a9bd2a16
 | `<report_uuid>` | a fresh random UUID (v4) without hyphens (32 hex), different for every report |
 
 - **One id per scan, shared by every file.** It is generated once, when the scan resolves its asset, so the JSON, HTML, SBOM and SARIF of one run (all in the same zip) carry the same id. A new scan — even of the same folder, with nothing changed — gets a new id.
-- **Where it appears.** JSON report: `scan_info.report_id` (SCA), `meta.report_id` (SAST / malware), top-level `report_id` (cloud and EASM), and `executive_summary.cover.report_id` in all of them; the HTML report's *Report ID* on the executive summary cover; the CycloneDX SBOM's `metadata.properties` (`report_id`); the `properties` of every SARIF run (`report_id`).
+- **Where it appears.** JSON report: `metadata.scan_info.report_id` (for every scanner) and `executive_summary.cover.report_id`; the HTML report's *Report ID* on the executive summary cover; the CycloneDX SBOM's `metadata.properties` (`report_id`); the `properties` of every SARIF run (`report_id`).
 - **Reports without one.** A report that was built without a report id (for example an executive summary re-generated from an older report) still shows a content-derived id of the old form, `UBEL-SCA-<10 hex>` / `UBEL-SAST-…` / `UBEL-MAL-…` / `UBEL-CLOUD-…` / `UBEL-EASM-…`. Every report a current UBEL writes has the new form.
 - **Not stored anywhere else.** Unlike the asset id, the report id lives only in the reports themselves (there is no file to read it back from); it is not an input to anything.
 
@@ -2002,7 +2008,7 @@ The HTML report is fully self-contained (no server required) and includes:
 - Dedicated Compliance tab — per-framework cards showing which controls a scan's findings touch and how often, see [Compliance Framework Mapping](#compliance-framework-mapping)
 - System and runtime metadata (OS, git info, engine/tool versions) — SCA reports record no IP addresses or ports: no local interface addresses in `os_metadata`, and inventory paths are `{ "type": "system_path", "text": "<path>" }` with no host IP or port list
 
-The JSON report contains the full machine-readable equivalent and can be consumed by CI/CD tooling directly.
+The JSON report is the canonical report: the full machine-readable equivalent, in the same shape for every scanner (see [The report: canonical JSON](#the-report-canonical-json)), and it can be consumed by CI/CD tooling directly.
 
 ---
 
@@ -2138,7 +2144,7 @@ Suggestions are computed only when vulnerability lookups ran, so they are absent
 
 **JSON**
 
-Each inventory item in the JSON report carries a `suggested_fixes` object:
+Each inventory item in the JSON report carries a `suggested_fixes` object (`inventory[].details.suggested_fixes`):
 
 ```json
 {

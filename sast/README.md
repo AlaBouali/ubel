@@ -631,47 +631,31 @@ Anything that means "not everything was checked" — code units beyond the `--ma
 
 ## Diffs against the previous report
 
-Every `analyze` and `malware` report carries a **Diffs** tab in the HTML report and a top-level `diffs` block in the JSON (not in the SARIF output). It compares this scan with the **previous report of the same type for the same asset**: the newest earlier `<timestamp>.<tag>.zip` in `$HOME/.ubel/history/<asset_id>/` (`sast` compares with `sast`, `malware` with `malware`; its `report.<tag>.json` is read back). The comparison is built once in `main.js` (`diffs.js`), before this scan's own bundle is written, so the previous report is always an earlier one, and the JSON and HTML always carry the same data. It never fails a scan: if the comparison cannot be built, the tab says so and the scan carries on.
+Every `analyze` and `malware` report carries a **Diffs** tab in the HTML report and a top-level `diffs` block in the JSON (not in the SARIF output). It compares this scan with the **previous report of the same type for the same asset**: the newest earlier `<timestamp>.<tag>.zip` in `$HOME/.ubel/history/<asset_id>/` (`sast` compares with `sast`, `malware` with `malware`; its `report.<tag>.json`, the canonical report, is read back). The previous report is loaded in `main.js` before this scan's own bundle is written, so it is always an earlier one, and the JSON and HTML always carry the same data. It never fails a scan: if the comparison cannot be built, the report is written without it and the scan carries on.
 
-Three things are compared:
+The comparison is made on the canonical report alone, as in the SCA report (see its [Diffs against the previous report](../sca/README.md#diffs-against-the-previous-report)): every finding is matched by `finding_id` and is **new**, **existing** or **fixed**, and the Diffs tab shows one card per severity level. Code chunks and per-framework compliance lists are no longer compared.
 
-| Section | Matched by | Shown as |
-|---|---|---|
-| **Chunks** — the code units analysed | chunk id (file + function/method) | new / unchanged / removed |
-| **Findings** | vulnerability class + chunk; the same class twice in one chunk counts as two occurrences (`#2`, `#3`, …) | new / still existing / fixed |
-| **Compliance frameworks** — one card per framework | the same finding key, restricted to findings mapped to that framework | new / existing / resolved, each with the finding's controls |
-
-In the HTML tab each count is a tile that opens the list behind it (chunks: file, function, type, language; findings: severity, class, title, file:line, function, whether the taint trace confirmed it exploitable; framework lists add the controls).
-
-Things worth knowing:
-
-- **Line numbers and snippets are not part of the key.** They move whenever a file is edited, so an unrelated change above a finding does not turn it into "one fixed, one new". The flip side: two different issues of the same class in the same function are told apart only by order.
-- **Dismissed findings do not count.** A finding the verification pass marked as a false positive (`is_valid: false`) is left out of both reports, so a finding being cleared shows up as *fixed*, and one that was already dismissed never shows up at all. Unverified and unresolved findings count.
-- **Scope changes can look like code changes.** If either scan ran with `--only-diff`, or left chunks out because of the `--max-chunks` cap, the tab shows a warning (`diffs.scope_note`): chunks that were simply not scanned this time appear as *removed*, and findings in them as *fixed*.
-- **Old reports are handled.** With no previous report (a first run, or an empty history folder) the tab says there is nothing to compare against and `diffs.previous` is `null`. If the previous report has no compliance mapping, the framework section is omitted (`diffs.compliance` is `null`) instead of listing everything as new.
+- **The finding id is the rule and the chunk.** `finding_id` is the vulnerability class + the chunk id (file + function/method, without its `#partN` suffix), plus the whitespace-collapsed snippet for a secret. Line numbers and text are not part of it: they move whenever a file is edited, so an unrelated change above a finding does not turn it into "one fixed, one new". The flip side: two different issues of the same class in the same function are told apart only by order (the second is numbered).
+- **False positives are included.** A finding the verification pass marked as a false positive is in the report with its `status`, and so in the comparison, as the Findings tab counts it.
+- **Fixed means "not in this report".** If either scan ran with `--only-diff`, or left chunks out because of the `--max-chunks` cap, the findings in chunks that were simply not scanned this time appear as *fixed*. Compare scans made with the same scope.
+- **First run.** With no previous report (a first run, or an empty history folder) there is no `diffs.canonical` and the tab says there is nothing to compare against.
 - **The comparison is only as good as the history folder.** It needs the previous bundle to be present and readable; an unreadable bundle is skipped in favour of the next older one. Running with `--asset-id` compares against that asset's history.
 
-JSON shape:
-
 ```json
-{
-  "diffs": {
-    "enabled": true,
-    "previous": { "report_id": "UBEL-sast-…", "generated_at": "2026-10-01T09:30:00Z", "bundle": "2026_10_01__09_30_00.sast.zip" },
-    "counts": { "new_chunks": 3, "unchanged_chunks": 240, "removed_chunks": 1,
-                "new_vulns": 2, "existing_vulns": 5, "fixed_vulns": 1 },
-    "scope_note": null,
-    "chunks": { "new": [ { "id": "…", "file": "src/a.js", "name": "run", "type": "function", "language": "javascript" } ], "unchanged": [], "removed": [] },
-    "vulns":  { "new": [ { "id": "SQL injection", "title": "…", "severity": "high", "file": "src/a.js", "name": "run", "line": 42, "exploitable": true, "frameworks": [] } ], "existing": [], "fixed": [] },
-    "compliance": { "frameworks": [
-      { "id": "owasp_top10_2021", "name": "OWASP Top 10 (2021)", "version": null,
-        "new": [ { "id": "SQL injection", "title": "…", "severity": "high", "where": "src/a.js:42 (run)", "controls": "A03:2021" } ],
-        "unchanged": [], "removed": [] } ] }
+"diffs": {
+  "enabled": true,
+  "previous": { "report_id": "UBEL-sast-…", "generated_at": "2026-10-10T12:30:05.000Z", "bundle": "2026_10_10__12_30_05.sast.zip" },
+  "canonical": {
+    "basis": "finding_id",
+    "previous": { "report_id": "UBEL-sast-…", "generated_at": "2026-10-10T12:30:05.000Z", "bundle": "2026_10_10__12_30_05.sast.zip" },
+    "counts": { "total": 17, "new": 2, "existing": 15, "fixed": 3, "observations": { "new": 0, "existing": 1, "fixed": 0 },
+                "by_severity": { "critical": { "new": 0, "existing": 1, "fixed": 0 }, "high": { "new": 1, "existing": 4, "fixed": 2 }, "…": {} } },
+    "new": [], "existing": [], "fixed": []
   }
 }
 ```
 
-`diffs.compliance` is `null` when the previous report predates compliance mapping, and `diffs.previous` / `diffs.counts` are `null` when there is no previous report. The `vulns` entries also carry the findings' `frameworks`, as stored in the report. The same feature exists for SCA reports — see the SCA README's [Diffs against the previous report](../sca/README.md#diffs-against-the-previous-report), which compares dependencies, vulnerabilities and secrets instead of chunks and findings.
+Each entry of `new` / `existing` / `fixed` is `{ finding_id, rule_id, title, severity, type, status, observation, affected_component_name }` (`title` is a language object, like a finding's); `fixed` entries come from the previous report. Any other key of `diffs` is an empty leftover of the module's former own comparison and is not used.
 
 ---
 

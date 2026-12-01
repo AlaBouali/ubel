@@ -94,7 +94,7 @@ ubel-bun health
 ubel-composer health
 ```
 
-Every `health` report also carries a **Diffs** tab (`diffs` in the JSON): dependencies, vulnerabilities, secrets and — per compliance framework — mapped findings that are new, unchanged or removed since the asset's previous report of the same type. Components are matched by id — a PURL, or for Windows host scans a CPE 2.3 string, so an upgraded product shows as one removed and one new component. See [SCA § Diffs against the previous report](sca/README.md#diffs-against-the-previous-report).
+Every `health` report also carries a **Diffs** tab (`diffs.canonical` in the JSON): every finding of the report (vulnerabilities, secrets, license findings, observations) that is new, existing or fixed since the asset's previous report of the same type, matched by `finding_id` on the canonical report alone. A vulnerability is an advisory on one component and version, so an upgraded product shows as fixed (old version) and new (new version). See [SCA § Diffs against the previous report](sca/README.md#diffs-against-the-previous-report).
 
 `health` mode also supports full-stack monorepo scanning (Python, PHP, Rust, Go, .NET, Java, Ruby, Swift, Flutter/Dart alongside Node) and host/platform scanning (Linux package managers, Windows registry) when invoked programmatically.
 
@@ -362,7 +362,7 @@ Every finding gets a `compliance` object (categories + per-framework control lis
 
 Chunks your codebase into semantically-bounded units (15 language families — 12 source-code languages (including Dart/Flutter and Swift) plus Docker, IaC, and Kubernetes manifests as their own dedicated families) and runs a three-pass LLM pipeline — **scan → verify → taint trace** — cross-referenced against a 64-class CWE-mapped vulnerability catalog. A fully separate 15-class malicious-code catalog covers intentionally planted backdoors and implants; that scan (`ubel-mal`) stops after **scan → verify**, since reachability isn't the relevant question for code that's itself the payload. Outputs JSON, interactive HTML, and SARIF 2.1.0 reports, ready for CI/CD gating.
 
-Every SAST and malware report also carries a **Diffs** tab (`diffs` in the JSON): the code units (chunks), findings and — per compliance framework — mapped findings that are new, unchanged or removed since the asset's previous report of the same type (`sast` against `sast`, `malware` against `malware`), read back from the asset's history folder. Findings matched by vulnerability class + chunk (not line number), findings the verification pass dismissed as false positives are not counted, and a warning is shown when either scan was scoped (`--only-diff`, chunk cap). See [SAST § Diffs against the previous report](https://github.com/AlaBouali/ubel/blob/main/sast/README.md#diffs-against-the-previous-report).
+Every SAST and malware report also carries a **Diffs** tab (`diffs.canonical` in the JSON): the findings that are new, existing or fixed since the asset's previous report of the same type (`sast` against `sast`, `malware` against `malware`), read back from the asset's history folder and matched by `finding_id` (vulnerability class + chunk, not line number) on the canonical report alone. Findings the verification pass dismissed as false positives are in it with their status, and a finding in a chunk that a scoped scan (`--only-diff`, chunk cap) did not scan reads as fixed. See [SAST § Diffs against the previous report](https://github.com/AlaBouali/ubel/blob/main/sast/README.md#diffs-against-the-previous-report).
 
 ```bash
 # Vulnerability scan
@@ -392,7 +392,7 @@ Like the SCA binaries, `ubel-sast` and `ubel-mal` make sure `.gitignore` and `.d
 
 Scans your AWS, GCP, and Azure accounts directly via each provider's own read-only API — live account state, not a static IaC/manifest scan, and nothing is deployed or modified. Covers public storage/database/network exposure (S3/GCS/Storage buckets, RDS/Cloud SQL/Azure SQL, security groups/NSGs/firewall rules open to the internet), IAM posture (overly permissive policies, missing MFA, stale access keys, permissive trust policies), Kubernetes cluster authorization (GKE/AKS control-plane exposure, RBAC/ABAC, legacy auth), missing encryption (EBS, RDS, CloudTrail, storage accounts), and disabled audit logging (CloudTrail, GuardDuty, VPC flow logs). Credentials are only ever used for that run — nothing stored or reused, same model as SAST's LLM credentials.
 
-Every cloud report also carries a **Diffs** tab (`diffs` in the JSON): the findings, services, providers and — per compliance framework — mapped findings that are new, still present or fixed since the asset's previous cloud report, read back from the asset's history folder. Findings are matched on provider + service + check + resource + region; providers that were skipped, regions not scanned in both runs, and (with `--min-severity`) earlier findings below the current filter are left out so they never read as "fixed", and a note is shown when the scanned account or the filter changed. See [Cloud § Diffs against the previous report](https://github.com/AlaBouali/ubel/blob/main/cloud/README.md#diffs-against-the-previous-report).
+Every cloud report also carries a **Diffs** tab (`diffs.canonical` in the JSON): the findings that are new, existing or fixed since the asset's previous cloud report, read back from the asset's history folder, on the canonical report alone. Findings are matched on provider + service + check + resource + region; "fixed" means "not in this report", so compare runs made with the same providers, regions and `--min-severity`. See [Cloud § Diffs against the previous report](https://github.com/AlaBouali/ubel/blob/main/cloud/README.md#diffs-against-the-previous-report).
 
 ```bash
 # Scan all three providers (default: aws,gcp,azure) — a provider without credentials is skipped and the run exits 3
@@ -602,7 +602,7 @@ are all still included. Every detected component is reported
 with `scopes: ["prod"]` — anything fingerprinted over the network is, by
 definition, already running.
 
-Every EASM report (`ubel-url`, `ubel-domain`, `ubel-host`, `ubel-easm`) also carries a **Diffs** tab (`diffs` in the JSON): IPs, domains, IP ports, misconfigurations, technologies (name + version), exposed secrets, findings per technology and — per compliance framework — mapped findings that are new, existing or removed since the asset's previous report of the same CLI, read back from the asset's history folder. Secrets are only compared when both runs scanned for them (no `--no-secrets`), so a skipped crawl never reads as "all fixed"; when the two runs used a different `--min-severity`, vulnerability findings are compared at the stricter level so a filtered-out finding never reads as new or removed; a technology upgrade shows as one removed and one new row. See [EASM § Diffs against the previous report](https://github.com/AlaBouali/ubel/blob/main/easm/README.md#diffs-against-the-previous-report).
+Every EASM report (`ubel-url`, `ubel-domain`, `ubel-host`, `ubel-easm`) also carries a **Diffs** tab (`diffs.canonical` in the JSON): every finding (vulnerabilities of detected technologies, misconfigurations, exposed secrets, open ports and the other observations) that is new, existing or fixed since the asset's previous report of the same CLI, read back from the asset's history folder, on the canonical report alone. "Fixed" means "not in this report": a run with `--no-secrets` or a different `--min-severity` reports what it did not look at as fixed, and a technology upgrade shows as fixed (old version) and new (new version). See [EASM § Diffs against the previous report](https://github.com/AlaBouali/ubel/blob/main/easm/README.md#diffs-against-the-previous-report).
 
 ```bash
 # One domain, safety guard on by default (skips private/self-IP targets)
@@ -1762,7 +1762,10 @@ not treated as an afterthought bolted onto the dependency scanner.
   writes — to `latest.<tag>.{json,html}` and, as `report.<tag>.{json,html}`, into the
   history zip (plus SBOM / SARIF where a scan type has them); a module's own
   payload is an in-memory intermediate and is never saved. Diffs live in the
-  canonical JSON / HTML only, not in the SBOM or SARIF. It includes effective-configuration tracing (what policy/thresholds
+  canonical JSON / HTML only, not in the SBOM or SARIF, and are made on the canonical report alone (every finding is new, existing or fixed). The text UBEL generates —
+  a finding's title / description / remediation, the executive summary, the `details` of inventory entries and scopes, and the page's own labels — can be shown in more
+  than one language: a string is English and a language object (`{ "en": "…", "fr": "…" }`) is the same text in more languages (see
+  [`canonical/SCHEMA.md`](canonical/SCHEMA.md#translatable-text)). A language is one catalog of English text → translation (`canonical/i18n.js`); none ships yet. It includes effective-configuration tracing (what policy/thresholds
   were actually in effect for that specific scan run).
 
 ---

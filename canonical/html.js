@@ -19,6 +19,8 @@ import { getGoogleFontsScript } from '../sca/googlefonts.js';
 import { restore as restoreAppscan } from './adapters/appscan.js';
 import { restore as restoreMcp } from './adapters/mcp.js';
 import { buildCounts } from './counts.js';
+import { plainDeep } from './common.js';
+import { catalogs } from './i18n.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT = path.join(HERE, 'client');
@@ -57,7 +59,8 @@ async function executiveSection(canon, family) {
   if (family === 'appscan' || family === 'mcp') {                      // the module renders this section on the server: use its own renderer
     try {
       const { buildHtml } = await import('../mobile/lib/report.js');
-      const html = await buildHtml(family === 'mcp' ? restoreMcp(canon) : restoreAppscan(canon));
+      const plain = plainDeep(canon);   // this section is rendered on the server, in `en`: the module reads plain text
+      const html = await buildHtml(family === 'mcp' ? restoreMcp(plain) : restoreAppscan(plain));
       const m = html.match(/<section id="section-executive".*?<\/section>/s);
       if (m) return m[0];
     } catch (e) { console.warn(`[canonical] executive summary: ${e.message}`); }
@@ -90,6 +93,8 @@ export async function generateCanonicalHtml(canon, opts = {}) {
   const part = read(`${bundle}.html`);
   const pick = (id) => { const m = part.match(new RegExp(`<section id="section-${id}".*?</section>`, 's')); return m ? m[0] : ''; };
   const exec = (await executiveSection(canon, bundle)) || pick('executive');
+  const ui = catalogs();   // the registered languages (./i18n.js): the page shows its own labels in them too
+  const uiScript = Object.keys(ui).map((tag) => `UBEL_I18N.register(${forScript(tag)}, ${forScript(ui[tag])});`).join('\n') + '\nUBEL_I18N.init();';
   const nav = TABS.map(([id, label], i) => `<button onclick="switchTab('${id}')" id="tab-${id}" class="py-4 text-sm font-medium text-neutral-400 hover:text-white transition-colors${i === 0 ? ' tab-active' : ''}">${esc(label)}</button>`).join('\n            ');
   return `<!DOCTYPE html>
 <html lang="en" class="dark">
@@ -135,6 +140,7 @@ export async function generateCanonicalHtml(canon, opts = {}) {
     </div>
     <script>const CANON = ${forScript(canon)};</script>
     <script>${read('i18n.js')}</script>
+    <script>${uiScript}</script>
     ${((bundle === 'appscan' || bundle === 'mcp') && (canon.findings || []).some((f) => f.type === 'sc_vuln' || f.type === 'sc_infection')) || bundle === 'posture' && ((canon.findings || []).some((f) => f.type === 'sc_vuln' || f.type === 'sc_infection') || (canon.inventory || []).some((c) => c.type === 'dependency' && c.details && c.details.state && String(c.details.id || '').startsWith('pkg:'))) ? `<script>${read('scvuln.js')}</script>` : ''}
     <script>${read('diffs.js')}</script>
     <script>${read(`${bundle}.js`)}</script>

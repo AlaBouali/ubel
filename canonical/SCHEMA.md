@@ -16,7 +16,7 @@ JSON. `canonical/index.js toCanonical()` runs each family's adapter and then `co
 | `inventory` | array | see **Inventory entry** |
 | `scopes` | array | see **Scope** |
 | `stats` | object | `findings` / `inventory` counts (`counts.js`), `source` (the module's own stats), family blocks |
-| `diffs` | object \| null | the module's own comparison with its previous run (format differs per family: treat it as details), plus `diffs.canonical` (below) whenever a previous report exists |
+| `diffs` | object \| null | the comparison with the previous report of the same asset: `diffs.canonical` (below). `diffs.canonical` is absent on a first scan. Any other key is an empty leftover of a module's former own comparison: not used |
 | `threat_intel` | object \| null | KEV / EPSS feed status; null for scanners without advisories |
 | `compliance_summary`, `executive_summary` | object \| null | family-specific |
 
@@ -49,19 +49,40 @@ same package (`sha256("<advisory>-<ecosystem>-<name>@<version>")`) has the same 
 
 ## Translatable text
 
-`title`, `description` and `remediation` of a finding, and the `title` of every `diffs.canonical` / `diffs.observations` entry, are **language objects**: `{ "en": "…" }`, keyed
-by BCP 47 tag (`$defs/i18nText` in the JSON Schema). `en` is always present; a translation is one more key (`{ "en": "…", "fr": "…" }`). A reader shows the language it
-was asked for, then `en`, then any text. `description` and `remediation` are `null` (not an empty object) when the finding has none.
+One rule for every text UBEL generates: **a string is English; a language object, `{ "en": "…", "fr": "…" }`, is the same text in more languages** (BCP 47 tags; `$defs/i18nText` in
+the JSON Schema). `en` is always present in a language object. A reader shows the language it was asked for, then its base language (`fr-CA` → `fr`), then `en`, then any text, and
+resolves a language object **wherever it finds one**, so a translation can be added to any text without changing the code that reads it.
+
+Where the objects are:
+
+* Always (`en` only until a language is added): a finding's `title`, `description` and `remediation`, the same keys of its `details` where the module's record has them
+  (`title`, `description`, `remediation`, `fix`, as non-empty strings; `common.js translatable()`), and the `title` of every `diffs.canonical` / `diffs.observations` entry.
+  `description` and `remediation` are `null` (not an empty object) when the finding has none.
+* Anywhere else UBEL writes text (`executive_summary`, the `details` of findings, inventory entries and scopes): a string is English and a language object is the same text once a
+  language is registered. The scanners keep writing plain strings.
+
+How a language is added (`canonical/i18n.js`):
+
+* A language is one catalog, `{ "<English text>": "<translation>" }`, registered with `registerLanguage('fr', {...})`. The English text is the key.
+* `localize()` runs in `toCanonical()`: a fixed English string (a check's title, a rating's explanation, a glossary line) that a catalog translates becomes a language object, in the
+  findings, the executive summary and the `details` of inventory entries and scopes. Ids, severities, names, versions and counts are data and are never touched.
+* A sentence built from values and English grammar ("3 issues were found on this server") is not matched by its text. The code that builds it calls
+  `T("{n, plural, one {# issue was} other {# issues were}} found on this {noun}", { n, noun })`, which renders the template in every registered language (`{name}` and `{n, plural, =0 {…} one {…} other {…}}`, `#` for the number).
+  Until a builder does, its sentences stay English. The executive summaries of the scanners are built this way today. The mobile / binary / package / MCP *executive summary tab* is rendered on the server, in `en` (`html.js`).
+* The page's own labels use the same catalogs: `UBEL_I18N.t(label)`, and `translateDom()` for the labels already on the page (a label with a number is a pattern, `Findings({n})`). The page picks the
+  language from `?lang=`, the last choice, then the browser, among the languages the report or the catalogs have, and offers a picker when there are two or more.
+
+Rules:
 
 * Never hash, compare, sort or match on the text: `finding_id` comes from the rule, the component and the location (`common.js textOf()` is what the fallback id uses), so it is
   the same in every language and in the next scan.
 * `common.js L()` builds the object (a plain string becomes `{ "en": … }`); `normalizeReport()` is the one place that does it, so adapters and modules keep writing plain strings.
-* The same goes for a finding's `details`: its `title`, `description`, `remediation` and `fix` keys, **where the module's record has them** (as non-empty strings), are language objects too
-  (`common.js translatable()`); a missing, null or empty value stays as it is, and every other key of `details` is the module's own and is unchanged. Only these top-level keys are
-  converted: text nested deeper (a per-occurrence `remediation`, an advisory's `references`) is not. `plainText()` turns a record back into the module's own shape for code that needs it.
-* Not translated yet: `executive_summary`, inventory / scope `details`, and the HTML's own labels.
+  `isLangMap()` recognises one, `plainDeep()` turns a whole structure back into plain `en` text, and `plainText()` a record: for server code that renders or compares the text (the restore functions use it).
+* Only the top-level text keys of a `details` are converted by `translatable()`: text nested deeper (a per-occurrence `remediation`, an advisory's `references`) is not, unless a catalog has it.
 * A report written before this holds plain strings: readers treat a string as `{ "en": string }`.
-* The HTML keeps the objects on `f.i18n` and shows `f.title` / `f.description` / `f.remediation` in the current language (`client/i18n.js`, `UBEL_I18N.setLang(tag)`).
+* The HTML keeps each object, not enumerable, on the object that holds it (`f.i18n`, `f.details.i18n` …) and shows the text in the current language (`client/i18n.js`, `UBEL_I18N.setLang(tag)`);
+  everything that renders the report reads plain strings.
+* Not translated yet: no language ships; the page's labels are translated by the catalog, not wrapped one by one in the clients.
 
 ## Inventory entry
 
@@ -101,7 +122,7 @@ is a string or null (`scanned`, `partial`, `skipped`, `error`, the module's own 
 
 These are kept as each module writes them, and their shape differs per family. Show them; don't build cross-family logic on them:
 
-* `diffs`: the module's own comparison with its previous run, plus `diffs.canonical`: the uniform one (below).
+* `diffs`: `diffs.canonical` is the comparison (below); any other key is an empty leftover of a module's former own comparison, not used.
 * `compliance_summary`, `executive_summary`.
 * `stats.source`, and the optional `stats` blocks: `coverage`, `compliance_posture` (vm / k8s / runtime), `runtime_summary`,
   `findings_summary` (SCA), `notes` (app scans). `stats.findings` and `stats.inventory` are uniform.

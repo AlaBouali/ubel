@@ -1332,91 +1332,31 @@ ubel-easm, `discovery` (`source`, `ok`, `attempts`, `certificate_records`,
 
 ### Diffs against the previous report
 
-Every report (`ubel-url`, `ubel-domain`, `ubel-host`, `ubel-easm`) is compared
-with the **previous report of the same asset and the same CLI**: the newest
-earlier `<timestamp>.<tag>.zip` in `$HOME/.ubel/history/<asset_id>/` (so a
-`ubel-url` run is only ever compared with an earlier `ubel-url` run, never with
-a `ubel-domain` one). The comparison is written to the JSON as `diffs` and
-rendered as the **Diffs** tab, so the two always agree. It is the EASM
-counterpart of the SCA report's
-[Diffs tab](../sca/README.md#diffs-against-the-previous-report).
+Every report (`ubel-url`, `ubel-domain`, `ubel-host`, `ubel-easm`) is compared with the **previous report of the same asset and the same CLI**: the newest earlier `<timestamp>.<tag>.zip` in `$HOME/.ubel/history/<asset_id>/` (so a `ubel-url` run is only ever compared with an earlier `ubel-url` run, never with a `ubel-domain` one). The comparison is written to the JSON as `diffs` and rendered as the **Diffs** tab, so the two always agree. It is the EASM counterpart of the SCA report's [Diffs tab](../sca/README.md#diffs-against-the-previous-report), and it works the same way: on the canonical report alone.
 
-Each category is split into **new** (in this report only), **unchanged**
-(in both; shown as "Existing") and **removed** (in the previous report only).
-The tab shows one count per list; click a count to open its rows.
+Every finding of the report — vulnerabilities of detected technologies, misconfigurations, secrets, and the observations (open ports, coverage) — is matched with the previous report's by `finding_id` and is **new** (in this report only), **existing** (in both) or **fixed** (in the previous report only). The Diffs tab shows one card per severity level with the three counts; click a count to open its rows.
 
-| Category | An item is | Columns |
-| --- | --- | --- |
-| IPs | one IP address | IP, domains hosted on it, status |
-| Domains | one subdomain name | domain, IPs it resolved to, status |
-| IP ports | one `ip:port` | host, port, whether it answered HTTP(S) |
-| Misconfigurations | one rule id on one target (`missing-hsts` on `a.example.com`) | rule, severity, title, category, target |
-| Technologies | one name + version (`nginx 1.24.0`); an upgrade is one removed and one new row | name, version, number of hosts it was seen on |
-| Secrets | one rule id at one URL with one redacted preview (line number is not part of the key, so a script that merely shifts lines is not "new") | rule, severity, title, URL, line, redacted match |
-| Findings per technology | one vulnerability id on one name + version | technology, version, ID, severity, title |
-
-Ports are listed for the IP that was port-scanned; a subdomain's own ports are
-only listed when no IP entry stands behind it (`ubel-url`, `ubel-domain`).
-
-**Frameworks mapping.** For every compliance framework present in either
-report, the findings mapped to it (vulnerabilities, misconfigurations and —
-when both runs scanned for them — secrets) are listed as **new**, **existing**
-or **resolved**, with the framework controls they map to. The same
-[compliance mapping](#reports) the Compliance tab uses is the source.
-
-**When a category is not compared.** A category that cannot be compared fairly
-is `null` in the JSON and named under "Not compared" in the tab, rather than
-being shown as "everything is new/removed":
-
-- Secrets, when either run used `--no-secrets` (or the earlier report has no
-  secrets data), so a run that did not look never reads as "all secrets fixed".
-- Frameworks mapping, when the previous report has no compliance mapping.
-
-**Other behaviour worth knowing**
-
-- The first run for an asset has no previous report: `diffs.previous` is
-  `null` and the tab says there is nothing to compare against.
-- Reports written before the Scope list existed are still comparable: the
-  IP/domain/port rows are rebuilt from their `hosts`.
-- An unreadable earlier bundle is skipped in favour of the next older one. A
-  failure while building the diff never fails the scan: it is logged,
-  `diffs.error` carries the message and the report is written without a
-  comparison.
-- `--min-severity` is accounted for. It filters the vulnerability list before a
-  report is built, so when the two runs used different levels the vulnerability
-  comparisons (Findings per technology and the Frameworks mapping) are made at
-  the **stricter** of the two on both reports, and the tab says so. A finding
-  that one run filtered out therefore never reads as new or removed in the
-  other. `diffs.min_severity` records `current`, `previous`, `applied` and
-  `changed`. Infections are always included. Misconfigurations, secrets,
-  technologies and the IP/domain/port lists are not affected by
-  `--min-severity`.
-- The targets or `--ports` range may still differ between runs; a host that was
-  not part of the earlier run shows up as new (or removed).
-
-JSON shape (`diffs`):
+- **What the same finding is across scans.** A vulnerability is the advisory id on one technology name + version; a misconfiguration is one rule — grouped over every target it affects and anchored on the first of them in sorted order, so it stays the same finding while that target is affected; a secret is one rule at one URL with one fingerprint or masked match (the line number is not part of it, so a script that merely shifts lines is not "new"); an open port is one `host:port`. An upgrade of a technology is a different technology, so its vulnerabilities appear as *fixed* (old version) and *new* (new version).
+- **Only findings are compared.** An IP, a domain or a technology that appeared or disappeared without a finding on it is not listed. The inventory and the scopes of two reports can be compared by `component_id` / `scope_id` ([SCHEMA.md](../canonical/SCHEMA.md#following-a-finding-across-scans)).
+- **Fixed means "not in this report".** The comparison does not know what a run did not look at. A run with `--no-secrets` reports the earlier secrets as fixed; with a different `--min-severity` the vulnerabilities below the stricter level appear as fixed or new; the targets or the `--ports` range may differ between runs, so a host that was not part of the earlier run shows up as new (or fixed). Compare runs made with the same options.
+- **The first run for an asset** has no previous report: there is no `diffs.canonical` and the tab says there is nothing to compare against.
+- **An unreadable earlier bundle** is skipped in favour of the next older one. A failure while building the comparison never fails the scan: it is logged and the report is written without a comparison.
 
 ```json
-{
+"diffs": {
   "enabled": true,
-  "previous": { "report_id": "UBEL-url-<asset_id>-<uuid>", "generated_at": "...", "bundle": "<timestamp>.url.zip" },
-  "min_severity": { "current": "unknown", "previous": "unknown", "applied": "unknown", "changed": false },
-  "counts": { "new_ips": 1, "unchanged_ips": 4, "removed_ips": 0, "new_techs": 2, "...": 0 },
-  "ips":        { "new": [], "unchanged": [], "removed": [] },
-  "domains":    { "new": [], "unchanged": [], "removed": [] },
-  "ports":      { "new": [], "unchanged": [], "removed": [] },
-  "misconfigs": { "new": [], "unchanged": [], "removed": [] },
-  "techs":      { "new": [], "unchanged": [], "removed": [] },
-  "secrets":    null,
-  "findings":   { "new": [], "unchanged": [], "removed": [] },
-  "compliance": { "includes_secrets": false, "frameworks": [ { "id": "...", "name": "...", "version": "...", "new": [], "unchanged": [], "removed": [] } ] }
+  "previous": { "report_id": "UBEL-url-…", "generated_at": "2026-10-10T12:30:05.000Z", "bundle": "2026_10_10__12_30_05.url.zip" },
+  "canonical": {
+    "basis": "finding_id",
+    "previous": { "report_id": "UBEL-url-…", "generated_at": "2026-10-10T12:30:05.000Z", "bundle": "2026_10_10__12_30_05.url.zip" },
+    "counts": { "total": 17, "new": 2, "existing": 15, "fixed": 3, "observations": { "new": 0, "existing": 1, "fixed": 0 },
+                "by_severity": { "critical": { "new": 0, "existing": 1, "fixed": 0 }, "high": { "new": 1, "existing": 4, "fixed": 2 }, "…": {} } },
+    "new": [], "existing": [], "fixed": []
+  }
 }
 ```
 
-`counts` carries `new_`, `unchanged_` and `removed_` for every category that was
-compared (`ips`, `domains`, `ports`, `misconfigs`, `techs`, `secrets`,
-`findings`). With no previous report, `previous`, `counts` and `compliance` are
-`null`.
+Each entry of `new` / `existing` / `fixed` is `{ finding_id, rule_id, title, severity, type, status, observation, affected_component_name }` (`title` is a language object, like a finding's); `fixed` entries come from the previous report. Any other key of `diffs` is an empty leftover of the module's former own comparison and is not used.
 
 ## Programmatic API
 

@@ -9,7 +9,8 @@
 // Adapters live in ./adapters (one per payload family); see each file's header for the field mapping.
 import fs from 'node:fs';
 import path from 'node:path';
-import { SCHEMA_VERSION, buildMetadata, buildStats, isBlocked, isObj, makeRel, normalizeReport, L } from './common.js';
+import { SCHEMA_VERSION, buildMetadata, buildStats, isBlocked, isObj, makeRel, normalizeReport, L, plainDeep } from './common.js';
+import { localize } from './i18n.js';
 import * as sca from './adapters/sca.js';
 import * as sast from './adapters/sast.js';
 import * as cloud from './adapters/cloud.js';
@@ -79,6 +80,7 @@ export function toCanonical(payload, opts = {}) {
     executive_summary: t.executive_summary == null ? null : R.deep(t.executive_summary),
     scopes: t.scopes,
   };
+  localize(canon);   // fixed English text that a registered language (./i18n.js) translates becomes a language object; no language registered: nothing changes
   if (opts.previous) canon.diffs = withFindingDiffs(canon.diffs, opts.previous, canon, opts);
   return canon;
 }
@@ -95,8 +97,9 @@ export function restoreNative(report) {
   if (!isCanonicalReport(report)) return report;
   try {
     const fam = report.metadata?.scan_info?.scan_family;
-    if (fam === 'mcp') return restoreMcp(report);
-    if (fam === 'appscan') return restoreAppscan(report);
+    // the module's own shape holds plain text: every language object goes back to its `en` text first
+    if (fam === 'mcp') return restoreMcp(plainDeep(report));
+    if (fam === 'appscan') return restoreAppscan(plainDeep(report));
   } catch { /* fall through: no native baseline */ }
   return null;
 }

@@ -181,6 +181,19 @@ export function plainText(details) {
   for (const k of TEXT_KEYS) if (isObj(o[k])) o[k] = textOf(o[k]);
   return o;
 }
+const LANG_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+/** True for a language object, `{ "en": "…", "fr": "…" }`: an `en` text and nothing else but BCP 47 tags with text. A plain data object is never one. */
+export function isLangMap(v) {
+  if (!isObj(v) || typeof v.en !== 'string') return false;
+  return Object.keys(v).every((k) => LANG_TAG.test(k) && typeof v[k] === 'string');
+}
+/** A copy of any value with every language object replaced by its text in one language (default `en`): for server code that renders, hashes or compares the report's text. */
+export function plainDeep(v, lang = DEFAULT_LANG) {
+  if (isLangMap(v)) return textOf(v, lang);
+  if (Array.isArray(v)) return v.map((x) => plainDeep(x, lang));
+  if (isObj(v)) { const o = {}; for (const [k, x] of Object.entries(v)) o[k] = plainDeep(x, lang); return o; }
+  return v;
+}
 const txt = (v) => (typeof v === 'string' && v.trim() !== '' ? v : null);
 const firstTxt = (...vs) => { for (const v of vs) { const t = txt(v); if (t) return t; } return null; };
 const ADVISORY_TYPES = new Set([TYPES.SC_VULN, TYPES.SC_INFECTION]);

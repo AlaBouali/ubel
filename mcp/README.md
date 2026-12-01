@@ -182,7 +182,7 @@ The HTML report is the **same template as `ubel-mobile`, `ubel-binary` and `ubel
 
 Where findings land: configuration, launch, remote-server and process findings are *misconfigurations*; plain-text credentials in a configuration or in source are *secrets*; what a server tells the model, unsafe tool handlers and launcher-package advisories are *vulnerabilities*. Their area (`MCP-CONFIG`, `MCP-LAUNCH`, `MCP-REMOTE`, `MCP-TOOLS`, `MCP-SOURCE`, `MCP-PROCESS`) takes the place of a MASVS category.
 
-**The diff** compares with the previous report in the history of the same kind (`mcp_client` or `mcp_server`) and the same scope: the client scan is one per machine or project, and a server scan is told apart by what it was pointed at (its URLs, `--source` and `--package` targets, `--from-config`, `--discover`). It lists new, unchanged and fixed findings, so a tool definition that changed between two scans appears as new `mcp.tool.changed` findings.
+**The diff** compares with the previous report in the history of the same kind (`mcp_client` or `mcp_server`) and the same scope: the client scan is one per machine or project, and a server scan is told apart by what it was pointed at (its URLs, `--source` and `--package` targets, `--from-config`, `--discover`). It lists new, existing and fixed findings (`diffs.canonical`, matched by `finding_id` on the canonical report), so a tool definition that changed between two scans appears as new `mcp.tool.changed` findings.
 
 Everything a server or a configuration said is attacker-controlled text; the template escapes every value it renders, and console output strips control characters.
 

@@ -477,9 +477,17 @@ The HTML report is fully self-contained (no server required) and includes:
 - Diffs tab (after Compliance) — what changed since the previous report, for findings, services, providers and each compliance framework; see [Diffs against the previous report](#diffs-against-the-previous-report)
 - Scan Info tab (tool version, generated-at timestamp, providers and regions scanned, per-provider status, GCP project / Azure subscription, and the `--min-severity` filter that was applied)
 
-The JSON report is the full machine-readable equivalent — `stats`, `compliance_summary`, the complete `findings` array, the `resources` array, the scan-coverage fields (`providers`, `regions`, `provider_status`, `accounts`, `region_source`, `scan_options`), the `executive_summary` object, and the `diffs` block — and can be consumed by CI/CD tooling directly. The HTML report renders from that exact object, so the two never differ.
+The JSON report is the [canonical report](../sca/README.md#the-report-canonical-json) — the one format every UBEL scanner writes (contract: [`canonical/SCHEMA.md`](../canonical/SCHEMA.md)) — and the full machine-readable equivalent of the HTML, which renders from that exact object, so the two never differ. It can be consumed by CI/CD tooling directly. Where the scanner's own data went:
 
-**`resources`** lists every resource the checks inspected, including the ones with no finding (a finding only exists for a resource that has a problem, so `findings` alone can never show what came out clean). Each entry is `{ provider, service, resource, region, assessed, reason?, findings, hidden_findings }`: `findings` counts the findings in the report, `hidden_findings` the ones `--min-severity` dropped, and `assessed: false` (with the `reason`) marks a resource whose check failed — which is *not* clean. The canonical report's inventory is built from it: a resource is `clean`, `misconfigured`, `unassessed` or `filtered`. Only resources a check enumerates are listed; settings that belong to the account, project or subscription as a whole appear only through their findings.
+| Scanner data | In the canonical JSON |
+|---|---|
+| a finding (`check`, `resource`, `region`, `provider`, `service`, `severity`, `title`, `description`, `remediation`, `compliance`) | an entry of `findings[]` of type `misconfig`: `rule_id` is the check, `affected_component_id` the resource, and the scanner's own record is its `details` (`details.provider`, `details.service`, `details.region`, `details.compliance` …) |
+| `resources[]` | `inventory[]` entries of type `cloud_resource` (see below) |
+| `providers`, `provider_status`, `accounts`, `regions` | `inventory[]` entries of type `cloud_provider`, `cloud_account` and `cloud_region`, the `scopes` array, and a coverage observation per provider in `findings[]` |
+| `scan_options`, `region_source` | `policy.flags` |
+| `stats`, `compliance_summary`, `executive_summary`, `diffs` | `stats.source`, and root keys of the same names |
+
+**Resources.** Every resource the checks inspected is an `inventory[]` entry of type `cloud_resource`, including the ones with no finding (a finding only exists for a resource that has a problem, so `findings` alone can never show what came out clean). Its `details` are `{ resource, provider, service, region, account, assessed, reason, findings, hidden_findings }`: `findings` counts the findings in the report, `hidden_findings` the ones `--min-severity` dropped, and `assessed: false` (with the `reason`) marks a resource whose check failed — which is *not* clean. Its `status` is the scanner's own word (`clean`, `misconfigured`, `unassessed` or `filtered`) and its `state` the same for every scanner (`clean`, `affected`, `not_assessed` or `filtered`). Only resources a check enumerates are listed; settings that belong to the account, project or subscription as a whole appear only through their findings.
 
 **Regions.** A finding's `region` is a region id in the provider's own spelling, lower case (`us-east-1`, `us-central1`, `westeurope`), and is empty for a resource that has none (IAM, GCP firewall rules and networks, project and subscription settings). A GCP zone is reported as its region (`us-central1-a` → `us-central1`; the zone stays in the resource name, `web (us-central1-a)`), Cloud Storage's upper-case locations are lower-cased, and an Azure location is reduced to its id (`East US` → `eastus`). The account-wide AWS findings (no multi-region CloudTrail trail, GuardDuty off) have no region of their own: they carry the regions they looked at in `scanned_regions`.
 
@@ -504,63 +512,40 @@ Overall risk is the highest level that applies, using the severities the scanner
 
 ### Diffs against the previous report
 
-Every report carries a **Diffs** tab (`diffs` in the JSON): the findings, services, providers and — per compliance framework — mapped findings that are new, still present or fixed since the asset's previous cloud report. It is the cloud counterpart of the Diffs tab in the SCA and SAST reports and works the same way: nothing extra to run, and nothing to configure.
+Every report carries a **Diffs** tab (`diffs` in the JSON): the findings that are new, still present or fixed since the asset's previous cloud report. It is the cloud counterpart of the Diffs tab in the SCA and SAST reports and works the same way: on the canonical report alone, with nothing extra to run and nothing to configure.
 
-**Which report it compares against.** The previous report is read back from the asset's history folder (see [Reports](#reports)): the newest earlier `<timestamp>.cloud.zip` whose `report.cloud.json` can be read — an unreadable zip is skipped in favour of the next older one. Only that one previous report is used; there is no way to pick a different baseline, and no trend across more than two runs. The first run for an asset, or one whose previous report has no `findings` list, shows "No previous report found" instead of numbers (`previous` and `counts` are `null` in the JSON — never zeros). The Diffs tab does not change the Executive Summary, the `--fail-on` gate or the exit code.
+**Which report it compares against.** The previous report is read back from the asset's history folder (see [Reports](#reports)): the newest earlier `<timestamp>.cloud.zip` whose `report.cloud.json` can be read — an unreadable zip is skipped in favour of the next older one. Only that one previous report is used; there is no way to pick a different baseline, and no trend across more than two runs. The first run for an asset shows "No previous report found" instead of numbers (there is no `diffs.canonical`, never zeros). The Diffs tab does not change the Executive Summary, the `--fail-on` gate or the exit code.
 
-**What is compared.**
+**What is compared.** Every finding of the report, observations included (the coverage note of a provider is one), is matched with the previous report's by `finding_id`: **new** (in this report only), **existing** (in both) or **fixed** (in the previous report only). `new` + `existing` is always the number of findings in the report. A finding is **provider + service + check + resource + region**, so the same misconfiguration on the same resource is one finding across runs, and the same check on a new bucket is a new one. Services, providers and per-framework compliance lists are no longer compared.
 
-| Section | New | Still existing | Fixed / resolved |
-|---|---|---|---|
-| Findings | in this report only | in both | in the previous report only |
-| Services (`provider/service`) | has findings now, had none | has findings in both | had findings, has none now |
-| Providers | has findings now, had none | has findings in both | had findings, has none now |
-| Compliance frameworks | new findings mapped to the framework | existing ones | fixed ones |
+**Fixed means "not in this report".** The comparison does not know what a run did not look at, so compare runs made with the same options:
 
-- A finding is matched on **provider + service + check + resource + region**, so the same misconfiguration on the same resource is one finding across runs, and the same check on a new bucket is a new one.
-- Services and providers are compared on their **finding counts**. A service that is still affected but has more or fewer findings is listed in a before / now / change table (largest change first), so "still affected, but 12 fewer" is visible.
-- The compliance diff is the findings diff filtered by framework: new and existing findings use this report's mapping, fixed ones use the previous report's. It is skipped (with a note in the tab) when the previous report has no `compliance_summary`, so an older report is never read as "everything is new". Mapping changes between tool versions therefore never move a finding between "new" and "fixed" on their own.
+- A provider that was `skipped` in this scan (no credentials) has no findings, so everything it had in the previous report appears as *fixed*; the provider's coverage note is what says it was not scanned. A provider that was only `partial` may show findings as fixed because they were not checked.
+- Findings from regions that were not scanned in both runs appear as new or fixed — for example after switching from auto-discovery to `--regions`.
+- With `--min-severity`, earlier findings below that level appear as fixed (they were hidden, not fixed).
+- If the GCP project or Azure subscription differs from the previous report's, the results describe a different account.
 
-**What is left out, so nothing reads as fixed that was only not checked.**
+**In the HTML report.** One card per severity level with New / Existing / Fixed counts; a count opens the list behind it, and `Esc` closes the dialog. If the comparison could not be built, the report is written without it.
 
-- A provider that was `skipped` in this scan (no credentials) is not compared at all, and the tab says so. A provider that was only `partial` stays in, with a warning that some findings may show as fixed because they were not checked.
-- Findings from regions that were not scanned in **both** runs are ignored — for example after switching from auto-discovery to `--regions`. Resources without a region (IAM and other global resources) are always compared.
-- With `--min-severity`, earlier findings below that level are ignored (they were hidden, not fixed). If the filter differs from the previous run's, a note says the counts may not be directly comparable.
-- If the GCP project or Azure subscription differs from the previous report, the results are still shown, with a note that they describe a different account.
-
-**In the HTML report.** Nine tiles (New / Still existing / Fixed for findings, services and providers) open a list on click, followed by one card per framework with New / Existing / Resolved counts. Finding lists are in severity order, and a row opens the usual finding detail view; compliance lists add a *Controls* column. A list shows the first 500 rows with a note when there are more — the Findings tab has everything. `Esc` closes the open dialog. If building the comparison failed, the tab says so (`diffs.error` in the JSON) rather than disappearing; the scan and its reports are unaffected.
-
-**In the JSON.** To keep the report from growing by a copy of every finding, `diffs` points at findings that are already in the report instead of repeating them:
+**In the JSON.**
 
 ```json
 "diffs": {
   "enabled": true,
-  "previous": { "report_id": "UBEL-cloud-…", "generated_at": "2026-10-01T09:00:00.000Z", "bundle": "2026_10_01__09_00_00.cloud.zip" },
-  "counts": {
-    "new_findings": 2, "existing_findings": 14, "fixed_findings": 3,
-    "new_services": 1, "existing_services": 6, "resolved_services": 0,
-    "new_providers": 0, "existing_providers": 2, "resolved_providers": 0
-  },
-  "notes": ["The scanned regions differ from the previous report (AWS). Only findings in regions scanned both times are compared."],
-  "findings": {
-    "new":      [ { "provider": "aws", "service": "s3", "check": "…", "resource": "…" } ],
-    "existing": [ 0, 3, 4 ],
-    "fixed":    [ { "provider": "aws", "service": "iam", "check": "…", "resource": "…" } ]
-  },
-  "services":  { "new": [], "existing": [ { "key": "aws/s3", "provider": "aws", "service": "s3", "previous": 5, "current": 4, "delta": -1 } ], "resolved": [] },
-  "providers": { "new": [], "existing": [ { "key": "aws", "provider": "aws", "previous": 9, "current": 8, "delta": -1 } ], "resolved": [] },
-  "compliance": {
-    "frameworks": [ { "id": "pci_dss_4_0", "name": "PCI DSS", "version": "v4.0", "new": [0], "unchanged": [0, 3], "removed": [0] } ]
+  "previous": { "report_id": "UBEL-cloud-…", "generated_at": "2026-10-10T12:30:05.000Z", "bundle": "2026_10_10__12_30_05.cloud.zip" },
+  "canonical": {
+    "basis": "finding_id",
+    "previous": { "report_id": "UBEL-cloud-…", "generated_at": "2026-10-10T12:30:05.000Z", "bundle": "2026_10_10__12_30_05.cloud.zip" },
+    "counts": { "total": 17, "new": 2, "existing": 15, "fixed": 3, "observations": { "new": 0, "existing": 1, "fixed": 0 },
+                "by_severity": { "critical": { "new": 0, "existing": 1, "fixed": 0 }, "high": { "new": 1, "existing": 4, "fixed": 2 }, "…": {} } },
+    "new": [], "existing": [], "fixed": []
   }
 }
 ```
 
-- `findings.new` and `findings.fixed` hold the full finding objects (a fixed finding is no longer in `findings`, so it has to be carried here).
-- `findings.existing` holds **indexes into the report's top-level `findings` array**.
-- Per framework, `new` holds indexes into `diffs.findings.new`, `unchanged` indexes into the top-level `findings`, and `removed` indexes into `diffs.findings.fixed`.
-- `compliance` is `null` when the previous report has no compliance mapping. A failed comparison gives the same empty block as a first run (`previous` and `counts` are `null`) plus an `error` string.
+Each entry of `new` / `existing` / `fixed` is `{ finding_id, rule_id, title, severity, type, status, observation, affected_component_name }` (`title` is a language object, like a finding's); `fixed` entries come from the previous report. Any other key of `diffs` is an empty leftover of the former own comparison and is not used.
 
-**Where the code lives.** `lib/previous_report.js` reads the previous report from the history zip (it reads stored and deflated zip entries with Node's `zlib`, in keeping with the stdlib-only rule above); `buildDiffs()` in `lib/html_report.js` does the comparison; `writeCloudReports()` in `index.js` passes the result into `buildReportPayload()` as `meta.previous_report` (`null` for a first run). A script that calls `buildReportPayload()` itself gets no `diffs` block, and no Diffs tab, unless it passes `previous_report` too.
+**Where the code lives.** `lib/previous_report.js` reads the previous report from the history zip (it reads stored and deflated zip entries with Node's `zlib`, in keeping with the stdlib-only rule above); `writeCloudReports()` in `index.js` passes it to `writeCanonical()` as `previous`, which adds `diffs.canonical`.
 
 ---
 

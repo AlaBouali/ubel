@@ -427,3 +427,4 @@ function cnInit() {
   cnSetupCounts();
 }
 document.addEventListener('DOMContentLoaded', cnInit);
+if (typeof UBEL_I18N !== 'undefined') UBEL_I18N.mount();   // after cnInit (same event, registered later): the language picker and the page's labels in the chosen language

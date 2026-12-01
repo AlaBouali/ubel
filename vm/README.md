@@ -50,15 +50,18 @@ the same tabs as the cloud report:
 - **Findings** — searchable / filterable table with detail view and per-finding compliance controls.
 - **Compliance** — findings per framework and control, plus the **check posture per framework** (of the evaluated checks that map to a
   framework, how many pass).
-- **Diffs** — findings and areas that are new, still present or fixed since the previous report **of the same host**. Checks that
-  were not evaluated in both runs are never read as "fixed", and a note says when the scan mode, host or filter changed.
+- **Diffs** — findings that are new, existing or fixed since the previous report **of the same host**, on the canonical report alone (matched by
+  `finding_id`, with one card per severity level). "Fixed" means "not in this report": a check that was not evaluated this time reads as fixed, so
+  compare scans of the same host made with the same mode and filter.
 - **Stats** — SCA-style cards: check coverage, finding severity, area distribution, compliance posture, outcomes per area, most
   common checks, busiest resources.
 - **Scan Info** — target (OS, kernel, hypervisor / cloud provider, mode), options, coverage caveats and the full check catalogue
   with each outcome.
 
-The JSON is the exact object the HTML renders from: `findings[]`, `checks[]` (one entry per check with its outcome),
-`coverage`, `stats`, `compliance_summary`, `compliance_posture`, `diffs`, `executive_summary`, `target`, `scan_options`.
+The JSON is the canonical report (see [`canonical/SCHEMA.md`](../canonical/SCHEMA.md)), the exact object the HTML renders from: `findings[]` (a failed check is a
+finding and the scanner's own record is its `details`; a passed or not-assessed check is an observation), `inventory[]` (the audited host or cluster and its
+resources), `policy` (the run's options in `policy.flags`, every check with its outcome in `policy.checks`), `stats` (`stats.coverage`, `stats.compliance_posture`),
+`compliance_summary`, `executive_summary` and `diffs`.
 
 ## Installed packages are not scanned
 

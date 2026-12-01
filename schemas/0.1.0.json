@@ -48,7 +48,7 @@
         "object",
         "null"
       ],
-      "description": "The module's own comparison with its previous run; its shape differs per family (treat as details). `diffs.canonical` is the uniform one: every finding of the report (observations and false positives included) compared with the previous report by finding_id, as { basis, previous, counts, new[], existing[], fixed[] } (each entry's `title` is a language object like a finding's); new + existing is the number of findings in the report."
+      "description": "The comparison with the previous report of the same asset. `diffs.canonical` is the comparison: every finding of the report (observations and false positives included) compared with the previous report by finding_id, as { basis, previous, counts, new[], existing[], fixed[] } (each entry's `title` is a language object like a finding's); new + existing is the number of findings in the report. It is absent on a first scan. Any other key of `diffs` is an empty leftover of a module's former own comparison: not used."
     },
     "threat_intel": {
       "type": [
@@ -72,7 +72,7 @@
         "string",
         "null"
       ],
-      "description": "Family-specific (treat as details)."
+      "description": "Family-specific (treat as details). Any text in it may be a language object ($defs/i18nText); a string is English."
     },
     "scopes": {
       "type": "array",
@@ -1067,7 +1067,7 @@
     },
     "i18nText": {
       "type": "object",
-      "description": "Report text that can be translated: { \"<BCP 47 tag>\": \"<text>\" }. `en` is always present; further keys are added as languages are. A reader shows the language it was asked for, then `en`.",
+      "description": "Report text that can be translated: { \"<BCP 47 tag>\": \"<text>\" }. `en` is always present; further keys are added as languages are. A reader shows the language it was asked for, then its base language (fr-CA → fr), then `en`, then any text. One rule for every text UBEL generates: a string is English, a language object is the same text in more languages. Finding title / description / remediation (and the same keys of `details`) always are language objects; anywhere else UBEL writes text (`executive_summary`, the `details` of findings, inventory entries and scopes) a string is English and may be a language object once a language is registered (canonical/i18n.js).",
       "required": [
         "en"
       ],
