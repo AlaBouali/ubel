@@ -225,6 +225,8 @@ export function mkFinding(o) {
   f.status = o.status ?? statusOf(o.details);
   f.type = o.type;
   f.details = o.details ?? {};
+  // id_discriminator: what tells two findings of one rule at one place apart (see normalizeReport); never written to the report
+  if (typeof o.id_discriminator === 'string' && o.id_discriminator !== '') f.id_discriminator = o.id_discriminator;
   return f;
 }
 
@@ -504,14 +506,24 @@ export function normalizeReport(t, opts = {}) {
   }
 
   // ── findings: unique finding_id, root-level observation flag, one confidence scale, a boolean-or-null policy verdict
+  // finding_id: the adapter's id (or a fallback from what the finding is), made unique within the report.
+  //  - Findings that share an id and carry an `id_discriminator` (the adapter's record of WHAT was found, e.g. the quoted code of a SAST finding) are
+  //    told apart by it, never by their position: fixing one of two findings of a rule in one function must not hand its id to the other, because
+  //    triage state is keyed on finding_id. Only the findings that collide pay for it; a finding alone keeps the plain id.
+  //  - Findings that still share an id (same discriminator, or none) are numbered in report order, the first keeping the plain id.
+  const baseOf = (f) => f.finding_id || sha('finding', f.type, f.rule_id, f.affected_component_id, textOf(f.title));
+  const bases = findings.map(baseOf);
+  const sharing = new Map();
+  for (const b of bases) sharing.set(b, (sharing.get(b) ?? 0) + 1);
   const seenId = new Map();
-  const outFindings = findings.map((f) => {
+  const takeId = (key) => { const n = seenId.get(key) ?? 0; seenId.set(key, n + 1); return n ? sha(key, n) : key; };
+  const outFindings = findings.map((f, i) => {
     const observation = isObservation(f);
-    const base = f.finding_id || sha('finding', f.type, f.rule_id, f.affected_component_id, textOf(f.title));
-    const n = seenId.get(base) ?? 0;
-    seenId.set(base, n + 1);
+    const base = bases[i];
+    const disc = typeof f.id_discriminator === 'string' ? f.id_discriminator : '';
+    const finding_id = sharing.get(base) > 1 && disc ? takeId(sha(base, disc)) : takeId(base);
     return {
-      finding_id: n ? sha(base, n) : base,   // the same finding twice at the same place: numbered in report order, the first keeps the plain id
+      finding_id,
       rule_id: f.rule_id ?? null,
       title: L(f.title ?? f.rule_id ?? null),
       description: L(f.description ?? descriptionOf(f)),

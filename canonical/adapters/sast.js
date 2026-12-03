@@ -7,8 +7,10 @@
 //             malware        → a rule derived from the malware class         ("mal.<class-slug>")
 // finding_id: sha256(rule_id, chunk id without its "#partN" suffix [, the snippet with its whitespace collapsed, for a secret]). A chunk is a
 //             function, so the id survives lines moving around it; a long function split into parts keeps its id when the split moves.
-//             Two findings of one rule in one function are told apart by their order (common.js normalizeReport numbers them); two secrets are
-//             told apart by what was found.
+//             Two findings of one rule in one function are told apart by the code each quotes (`id_discriminator`: code_snippet, whitespace
+//             collapsed; common.js normalizeReport), not by their order, so fixing one never hands its id to the other. Only findings that
+//             collide use it; a finding alone keeps the plain id. Findings that quote the same code are numbered in report order. Two secrets
+//             are told apart by what was found (in the id itself).
 // type:       malware → "mal"; hardcoded secrets → "secret"; every other SAST finding → "vuln"
 // component:  id = chunk id (relative path); name = "<file name>: (<class>.)<function>". Each chunk is under its file (inventory `file`).
 import path from 'node:path';
@@ -80,6 +82,7 @@ export function translate(p, opts, H) {
 
       out.findings.push(mkFinding({
         finding_id: sha(ruleId, chunkBase(cid), fp),
+        id_discriminator: String(f.code_snippet ?? '').replace(/\s+/g, ' ').trim().slice(0, 400),
         rule_id: ruleId,
         title: first(f.vuln_name, f.vuln_class, ruleId),
         component_id: cid,
