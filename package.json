@@ -18,6 +18,7 @@
     "easm/",
     "canonical/",
     "bin/",
+    "schemas/",
     "LICENSE.md",
     "DISCLAIMER.md",
     "README.md",
