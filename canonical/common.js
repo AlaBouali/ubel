@@ -13,10 +13,11 @@ import { TYPES, TYPE_QUESTIONS, isFindingType } from './types.js';
 import { STATUS, buildCounts, inventoryState } from './counts.js';
 import { getLinux } from '../sca/os_metadata.js';
 
-// 0.1.0: the first published contract (./SCHEMA.md, ../schemas/0.1.0.json). normalizeReport() guarantees it for every family: finding_id /
+// 0.2.0: 0.1.0 (the first published contract, ../schemas/0.1.0.json, kept unchanged) plus the `identity` scan family (ubel-ad, ubel-eid) and its
+// inventory types. Nothing was removed or renamed. (./SCHEMA.md, ../schemas/0.2.0.json). normalizeReport() guarantees it for every family: finding_id /
 // observation on every finding; state, finding_count, parent_component_id on every inventory entry; scopes as { scope_id, type, name, status,
 // details }; policy always { gate, decision, flags, … }.
-export const SCHEMA_VERSION = '0.1.0';
+export const SCHEMA_VERSION = '0.2.0';
 
 const ROOT_PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
 let _pkg = null;

@@ -78,6 +78,9 @@ const FRAMEWORKS = {
   cis_azure_foundations:  { name: 'CIS Microsoft Azure Foundations Benchmark',     version: 'v2.0.0' },
   cis_gcp_foundations:    { name: 'CIS Google Cloud Platform Foundation Benchmark', version: 'v1.3.0' },
   k8s_pod_security_standards: { name: 'Kubernetes Pod Security Standards',     version: 'K8s 1.25+' },
+  // Adversary technique references for the identity scanners (ubel-ad / ubel-eid). Unversioned on purpose: technique ids are
+  // stable across ATT&CK releases, but the catalogue is revised twice a year.
+  mitre_attack:           { name: 'MITRE ATT&CK (Enterprise)',               version: null },
 };
 
 // ── Category → framework control references ────────────────────────────────
@@ -248,6 +251,27 @@ const CATEGORY_CONTROLS = {
     { framework: 'soc2', control: 'CC6.6', title: 'Logical access — boundary protection against external threats' },
     { framework: 'iso_27001_2022', control: 'A.8.22', title: 'Segregation of networks' },
     { framework: 'cis_controls_v8', control: 'CIS 12 / CIS 13', title: 'Network Infrastructure Management; Network Monitoring and Defense' },
+  ],
+  // Identity: standing administrative access held by too many, unprotected or non-dedicated identities (directory admins,
+  // cloud directory roles, delegation, replication rights, template / GPO control).
+  privileged_access: [
+    { framework: 'owasp_top10_2021', control: 'A01:2021', title: 'Broken Access Control' },
+    { framework: 'pci_dss_4_0', control: 'Req. 7.2', title: 'Access to system components and data is appropriately defined and assigned (least privilege)' },
+    { framework: 'nist_800_53_r5', control: 'AC-6 / AC-6(5)', title: 'Least Privilege; Privileged Accounts' },
+    { framework: 'soc2', control: 'CC6.3', title: 'Role-based access and least privilege' },
+    { framework: 'iso_27001_2022', control: 'A.8.2', title: 'Privileged access rights' },
+    { framework: 'hipaa_security_rule', control: '§164.308(a)(4)', title: 'Information access management' },
+    { framework: 'cis_controls_v8', control: 'CIS 5.4', title: 'Restrict Administrator Privileges to Dedicated Administrator Accounts' },
+  ],
+  // Identity: strength of the authentication itself (MFA, password length / lockout / complexity, legacy protocols).
+  authentication_strength: [
+    { framework: 'owasp_top10_2021', control: 'A07:2021', title: 'Identification and Authentication Failures' },
+    { framework: 'pci_dss_4_0', control: 'Req. 8.3 / Req. 8.4', title: 'Strong authentication for users and administrators; multi-factor authentication' },
+    { framework: 'nist_800_53_r5', control: 'IA-2 / IA-5', title: 'Identification and Authentication (including multi-factor); Authenticator Management' },
+    { framework: 'soc2', control: 'CC6.1', title: 'Logical access controls' },
+    { framework: 'iso_27001_2022', control: 'A.8.5', title: 'Secure authentication' },
+    { framework: 'hipaa_security_rule', control: '§164.312(d)', title: 'Person or entity authentication' },
+    { framework: 'cis_controls_v8', control: 'CIS 5.2 / CIS 6.3 / CIS 6.5', title: 'Use Unique Passwords; Require MFA for externally-exposed applications and for administrative access' },
   ],
 };
 
@@ -1235,6 +1259,138 @@ function getFrameworkIdsForK8sCheck(checkId) {
   return c ? c.frameworks.map((f) => f.id) : [];
 }
 
+// ── Identity scanners: ubel-ad (Active Directory) and ubel-eid (Entra ID) ────────────────────────────────
+// check id → { categories, mitre: [technique id…] }. Control texts for categories live in CATEGORY_CONTROLS above;
+// MITRE ATT&CK techniques are attached per check (like the Pod Security Standards for ubel-k8s).
+const MITRE_TITLES = {
+  'T1003': 'OS Credential Dumping', 'T1003.006': 'OS Credential Dumping: DCSync', 'T1078.002': 'Valid Accounts: Domain Accounts', 'T1078.004': 'Valid Accounts: Cloud Accounts',
+  'T1087.002': 'Account Discovery: Domain Account', 'T1098': 'Account Manipulation', 'T1098.001': 'Account Manipulation: Additional Cloud Credentials', 'T1098.003': 'Account Manipulation: Additional Cloud Roles',
+  'T1110': 'Brute Force', 'T1110.001': 'Brute Force: Password Guessing', 'T1110.003': 'Brute Force: Password Spraying', 'T1134.005': 'Access Token Manipulation: SID-History Injection',
+  'T1136.002': 'Create Account: Domain Account', 'T1199': 'Trusted Relationship', 'T1210': 'Exploitation of Remote Services', 'T1484.001': 'Domain or Tenant Policy Modification: Group Policy Modification',
+  'T1528': 'Steal Application Access Token', 'T1550.002': 'Use Alternate Authentication Material: Pass the Hash', 'T1552': 'Unsecured Credentials', 'T1557': 'Adversary-in-the-Middle',
+  'T1558': 'Steal or Forge Kerberos Tickets', 'T1558.001': 'Steal or Forge Kerberos Tickets: Golden Ticket', 'T1558.003': 'Steal or Forge Kerberos Tickets: Kerberoasting',
+  'T1558.004': 'Steal or Forge Kerberos Tickets: AS-REP Roasting', 'T1606.002': 'Forge Web Credentials: SAML Tokens', 'T1621': 'Multi-Factor Authentication Request Generation',
+  'T1649': 'Steal or Forge Authentication Certificates',
+};
+
+const mm = (categories, mitre = []) => ({ categories, mitre });
+
+const AD_CHECK_MAP = {
+  'ad-domain-functional-level':        mm(['security_misconfiguration']),
+  'ad-domain-machine-account-quota':   mm(['iam_misconfiguration'], ['T1136.002']),
+  'ad-domain-recycle-bin':             mm(['data_protection_resilience']),
+  'ad-domain-dc-unsupported-os':       mm(['vulnerable_components'], ['T1210']),
+  'ad-ldap-anonymous-access':          mm(['iam_misconfiguration', 'public_exposure'], ['T1087.002']),
+  'ad-ldap-signing':                   mm(['security_misconfiguration', 'cryptography'], ['T1557']),
+  'ad-ldap-certificate':               mm(['cryptography']),
+  'ad-krbtgt-password-age':            mm(['secrets_management', 'iam_misconfiguration'], ['T1558.001']),
+  'ad-pwd-min-length':                 mm(['authentication_strength'], ['T1110']),
+  'ad-pwd-complexity':                 mm(['authentication_strength'], ['T1110']),
+  'ad-pwd-reversible-encryption':      mm(['authentication_strength', 'secrets_management'], ['T1003']),
+  'ad-pwd-lockout':                    mm(['authentication_strength'], ['T1110.001', 'T1110.003']),
+  'ad-pwd-history':                    mm(['authentication_strength']),
+  'ad-user-passwd-notreqd':            mm(['authentication_strength', 'iam_misconfiguration'], ['T1078.002']),
+  'ad-user-pwd-never-expires':         mm(['authentication_strength'], ['T1078.002']),
+  'ad-user-reversible-encryption':     mm(['secrets_management', 'authentication_strength'], ['T1003']),
+  'ad-user-des-only':                  mm(['cryptography'], ['T1558']),
+  'ad-user-cleartext-password-attribute': mm(['secrets_management', 'sensitive_data_exposure'], ['T1552']),
+  'ad-user-password-in-description':   mm(['secrets_management'], ['T1552']),
+  'ad-user-stale':                     mm(['iam_misconfiguration'], ['T1078.002']),
+  'ad-user-old-password':              mm(['authentication_strength'], ['T1078.002']),
+  'ad-guest-account-enabled':          mm(['iam_misconfiguration'], ['T1078.002']),
+  'ad-sid-history':                    mm(['iam_misconfiguration', 'privileged_access'], ['T1134.005']),
+  'ad-computer-stale':                 mm(['iam_misconfiguration']),
+  'ad-computer-unsupported-os':        mm(['vulnerable_components'], ['T1210']),
+  'ad-computer-pre2k':                 mm(['authentication_strength'], ['T1078.002']),
+  'ad-laps-not-deployed':              mm(['iam_misconfiguration', 'privileged_access'], ['T1550.002']),
+  'ad-computer-no-laps':               mm(['iam_misconfiguration', 'privileged_access'], ['T1550.002']),
+  'ad-kerberos-asrep-roastable':       mm(['authentication_strength', 'iam_misconfiguration'], ['T1558.004']),
+  'ad-kerberos-kerberoastable':        mm(['iam_misconfiguration', 'authentication_strength'], ['T1558.003']),
+  'ad-delegation-unconstrained':       mm(['privileged_access', 'iam_misconfiguration'], ['T1558']),
+  'ad-delegation-constrained':         mm(['privileged_access', 'iam_misconfiguration'], ['T1558']),
+  'ad-delegation-rbcd-dc':             mm(['privileged_access', 'iam_misconfiguration'], ['T1558']),
+  'ad-priv-domain-admins-count':       mm(['privileged_access'], ['T1078.002']),
+  'ad-priv-schema-admins':             mm(['privileged_access'], ['T1078.002']),
+  'ad-priv-enterprise-admins':         mm(['privileged_access'], ['T1078.002']),
+  'ad-priv-operator-groups':           mm(['privileged_access'], ['T1078.002']),
+  'ad-priv-dnsadmins':                 mm(['privileged_access'], ['T1078.002']),
+  'ad-priv-not-sensitive':             mm(['privileged_access'], ['T1558']),
+  'ad-priv-not-protected-users':       mm(['privileged_access'], ['T1558']),
+  'ad-priv-admincount-orphans':        mm(['privileged_access', 'iam_misconfiguration'], ['T1098']),
+  'ad-priv-stale':                     mm(['privileged_access', 'iam_misconfiguration'], ['T1078.002']),
+  'ad-acl-dcsync':                     mm(['privileged_access', 'broken_access_control'], ['T1003.006']),
+  'ad-acl-domain-root':                mm(['privileged_access', 'broken_access_control'], ['T1098']),
+  'ad-acl-adminsdholder':              mm(['privileged_access', 'broken_access_control'], ['T1098']),
+  'ad-acl-privileged-groups':          mm(['privileged_access', 'broken_access_control'], ['T1098']),
+  'ad-acl-gpo-write':                  mm(['privileged_access', 'broken_access_control'], ['T1484.001']),
+  'ad-trust-no-sid-filtering':         mm(['iam_misconfiguration', 'network_segmentation'], ['T1134.005', 'T1199']),
+  'ad-trust-inventory':                mm(['iam_misconfiguration', 'network_segmentation'], ['T1199']),
+  'ad-adcs-esc1':                      mm(['privileged_access', 'broken_access_control', 'cryptography'], ['T1649']),
+  'ad-adcs-esc2':                      mm(['privileged_access', 'broken_access_control', 'cryptography'], ['T1649']),
+  'ad-adcs-esc3':                      mm(['privileged_access', 'broken_access_control', 'cryptography'], ['T1649']),
+  'ad-adcs-esc4':                      mm(['privileged_access', 'broken_access_control', 'cryptography'], ['T1649']),
+  'ad-adcs-esc8-web-enrollment':       mm(['security_misconfiguration', 'public_exposure'], ['T1649', 'T1557']),
+};
+
+const EID_CHECK_MAP = {
+  'eid-baseline-no-mfa-enforcement':   mm(['authentication_strength', 'iam_misconfiguration'], ['T1078.004', 'T1110']),
+  'eid-ca-mfa-all-users':              mm(['authentication_strength'], ['T1078.004', 'T1110']),
+  'eid-ca-mfa-admins':                 mm(['authentication_strength', 'privileged_access'], ['T1078.004']),
+  'eid-ca-block-legacy-auth':          mm(['authentication_strength', 'security_misconfiguration'], ['T1110.003', 'T1078.004']),
+  'eid-ca-report-only':                mm(['security_misconfiguration']),
+  'eid-ca-excluded-users':             mm(['iam_misconfiguration', 'authentication_strength'], ['T1078.004']),
+  'eid-authmethod-weak-methods':       mm(['authentication_strength'], ['T1621']),
+  'eid-authmethod-tap-reusable':       mm(['authentication_strength'], ['T1078.004']),
+  'eid-mfa-admins-not-registered':     mm(['authentication_strength', 'privileged_access'], ['T1078.004']),
+  'eid-mfa-users-not-registered':      mm(['authentication_strength'], ['T1078.004']),
+  'eid-password-protection':           mm(['authentication_strength'], ['T1110.003']),
+  'eid-role-global-admin-count':       mm(['privileged_access'], ['T1098.003']),
+  'eid-role-permanent-assignments':    mm(['privileged_access'], ['T1098.003']),
+  'eid-role-guest-privileged':         mm(['privileged_access', 'iam_misconfiguration'], ['T1098.003', 'T1199']),
+  'eid-role-synced-privileged':        mm(['privileged_access', 'iam_misconfiguration'], ['T1078.004']),
+  'eid-role-service-principal-privileged': mm(['privileged_access', 'iam_misconfiguration'], ['T1098.003']),
+  'eid-role-stale-privileged':         mm(['privileged_access', 'iam_misconfiguration'], ['T1078.004']),
+  'eid-app-credentials-expired':       mm(['secrets_management', 'iam_misconfiguration'], ['T1098.001']),
+  'eid-app-long-lived-secret':         mm(['secrets_management'], ['T1098.001']),
+  'eid-app-dangerous-permissions':     mm(['privileged_access', 'iam_misconfiguration'], ['T1528', 'T1098.003']),
+  'eid-app-tenant-wide-consent':       mm(['privileged_access', 'iam_misconfiguration'], ['T1528']),
+  'eid-app-insecure-redirect':         mm(['security_misconfiguration', 'session_management'], ['T1528']),
+  'eid-app-implicit-flow':             mm(['security_misconfiguration', 'session_management'], ['T1528']),
+  'eid-user-stale':                    mm(['iam_misconfiguration'], ['T1078.004']),
+  'eid-user-strong-password-disabled': mm(['authentication_strength'], ['T1110']),
+  'eid-guest-stale':                   mm(['iam_misconfiguration'], ['T1078.004', 'T1199']),
+  'eid-risky-users':                   mm(['iam_misconfiguration', 'logging_monitoring'], ['T1078.004']),
+  'eid-authz-user-consent':            mm(['iam_misconfiguration', 'privileged_access'], ['T1528']),
+  'eid-authz-guest-access':            mm(['broken_access_control', 'iam_misconfiguration'], ['T1199']),
+  'eid-authz-guest-invite':            mm(['iam_misconfiguration'], ['T1199']),
+  'eid-authz-user-create-apps':        mm(['iam_misconfiguration'], ['T1098.001']),
+  'eid-authz-email-join':              mm(['iam_misconfiguration', 'broken_access_control']),
+  'eid-authz-msol-powershell':         mm(['security_misconfiguration']),
+  'eid-domain-federated':              mm(['iam_misconfiguration'], ['T1606.002']),
+  'eid-sync-stale':                    mm(['logging_monitoring', 'iam_misconfiguration']),
+};
+
+function buildIdentityCompliance(entry) {
+  let compliance = buildCompliance(entry ? entry.categories : ['security_misconfiguration']);
+  if (entry) for (const id of entry.mitre) compliance = addBenchmarkControl(compliance, { framework: 'mitre_attack', control: id, title: MITRE_TITLES[id] });
+  return compliance;
+}
+
+// ── Public API: Active Directory (ubel-ad) ──────────────────────────────────────────────────────────────
+
+/** Compliance mapping for a ubel-ad finding, looked up by its `check` id: category controls plus MITRE ATT&CK techniques. */
+function getComplianceForAdCheck(checkId) { return buildIdentityCompliance(AD_CHECK_MAP[checkId]); }
+/** Framework ids a ubel-ad check maps to (for the per-framework check posture). */
+function getFrameworkIdsForAdCheck(checkId) { const c = getComplianceForAdCheck(checkId); return c ? c.frameworks.map((f) => f.id) : []; }
+
+// ── Public API: Entra ID (ubel-eid) ─────────────────────────────────────────────────────────────────────
+
+/** Compliance mapping for a ubel-eid finding, looked up by its `check` id: category controls plus MITRE ATT&CK techniques. */
+function getComplianceForEidCheck(checkId) { return buildIdentityCompliance(EID_CHECK_MAP[checkId]); }
+/** Framework ids a ubel-eid check maps to (for the per-framework check posture). */
+function getFrameworkIdsForEidCheck(checkId) { const c = getComplianceForEidCheck(checkId); return c ? c.frameworks.map((f) => f.id) : []; }
+
+
 // ── Public API: EASM (ubel-url / ubel-domain) ────────────────────────────────
 
 /**
@@ -1364,6 +1520,12 @@ export {
   getComplianceForK8sCheck,
   getFrameworkIdsForK8sCheck,
   K8S_CHECK_MAP,
+  getComplianceForAdCheck,
+  getFrameworkIdsForAdCheck,
+  AD_CHECK_MAP,
+  getComplianceForEidCheck,
+  getFrameworkIdsForEidCheck,
+  EID_CHECK_MAP,
   getComplianceForMisconfig,
   WEB_MISCONFIG_CATEGORY,
   WEB_MISCONFIG_CATEGORY_FALLBACK,

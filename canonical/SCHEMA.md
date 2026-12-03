@@ -1,15 +1,15 @@
-# Canonical report — the contract (schema 0.1.0)
+# Canonical report — the contract (schema 0.2.0)
 
-Every UBEL scanner (SCA, SAST / malware, cloud, vm, k8s, runtime, EASM, mobile / binary / package / MCP) writes the same canonical
+Every UBEL scanner (SCA, SAST / malware, cloud, vm, k8s, ad, eid, runtime, EASM, mobile / binary / package / MCP) writes the same canonical
 JSON. `canonical/index.js toCanonical()` runs each family's adapter and then `common.js normalizeReport()`, so everything below holds for
-**every** report, whatever the family. The machine-readable form is `../schemas/0.1.0.json` (JSON Schema 2020-12). A consumer (an API, the dashboard) can ingest, link and triage a report without reading any
+**every** report, whatever the family. The machine-readable form is `../schemas/0.2.0.json` (JSON Schema 2020-12; `0.1.0.json` stays as published). A consumer (an API, the dashboard) can ingest, link and triage a report without reading any
 `details` object; `details` is the module's own record, kept for the module's own views and for humans.
 
 ## Root
 
 | Key | Type | Notes |
 |---|---|---|
-| `schema` | string | `"0.1.0"` |
+| `schema` | string | `"0.2.0"` |
 | `metadata` | object | `scan_info`, `tool_info`, `environment`, `git_metadata` (same keys for every family) |
 | `policy` | object | see **Policy** |
 | `findings` | array | see **Finding** |
@@ -21,7 +21,7 @@ JSON. `canonical/index.js toCanonical()` runs each family's adapter and then `co
 | `compliance_summary`, `executive_summary` | object \| null | family-specific |
 
 `metadata.scan_info.is_blocked` is `!policy.decision.allowed`. `metadata.scan_info.scan_family` says which translator produced the report:
-`sca` · `sast` (SAST and malware) · `cloud` · `posture` (vm, k8s) · `runtime` · `easm` · `appscan` (mobile, binary, package) · `mcp` (ubel-mcp-client, ubel-mcp-server); `scan_type`
+`sca` · `sast` (SAST and malware) · `cloud` · `posture` (vm, k8s) · `identity` (ad, eid) · `runtime` · `easm` · `appscan` (mobile, binary, package) · `mcp` (ubel-mcp-client, ubel-mcp-server); `scan_type`
 next to it is the tool (`npm`, `analyze`, `url`, `mobile` …). Route on `scan_family`.
 
 ## Finding
@@ -124,12 +124,41 @@ These are kept as each module writes them, and their shape differs per family. S
 
 * `diffs`: `diffs.canonical` is the comparison (below); any other key is an empty leftover of a module's former own comparison, not used.
 * `compliance_summary`, `executive_summary`.
-* `stats.source`, and the optional `stats` blocks: `coverage`, `compliance_posture` (vm / k8s / runtime), `runtime_summary`,
+* `stats.source`, and the optional `stats` blocks: `coverage`, `compliance_posture` (vm / k8s / ad / eid / runtime), `runtime_summary`,
   `findings_summary` (SCA), `notes` (app scans). `stats.findings` and `stats.inventory` are uniform.
-* `policy` keys after `gate` / `decision` / `flags`: `profile` and `checks` (vm / k8s / runtime), `engine` (SAST), `targets` and
+* `policy` keys after `gate` / `decision` / `flags`: `profile` and `checks` (vm / k8s / ad / eid / runtime), `engine` (SAST), `targets` and
   `allow_private` (EASM), `limits` and `analysis` (app scans). `flags` is always an object, but its keys are the run's own options.
 * The values of `scan_info.scan_type` / `scan_scope`, inventory `status`, and finding `rule_id`: they are the module's own words.
   Use `scan_family`, inventory `state`, and finding `type` instead.
+
+## Identity scanners (ubel-ad, ubel-eid): one finding per object
+
+`scan_family` is `identity`. A check never lumps accounts into one finding with a list of names: each stale account, computer, guest, role
+assignee, application or group member that a check names is **its own finding and its own inventory entry**, so it can be triaged, assigned
+and closed one by one. A check reports ONE finding only when what it names is itself one object (a group, a GPO, a certificate template, a
+policy, a trust, a setting) or a property of the whole directory (a count threshold, a missing control); those point at the audited domain /
+tenant. Bulk hygiene checks are capped at 500 objects per check; the runner notes how many were suppressed.
+
+| Finding `resource` | inventory `type` |
+|---|---|
+| ad: `user/…` · `computer/…` · `group/…` · `gpo/…` | `ad_user` · `ad_computer` · `ad_group` · `ad_gpo` |
+| ad: `principal/…` · `template/…` · `ca/…` · `trust/…` · `policy/…` · `forest/…` | `ad_principal` · `ad_certificate_template` · `ad_certification_authority` · `ad_trust` · `ad_password_policy` · `ad_forest` |
+| ad: `dc/<host>[/…]` (a DC's certificate findings share the DC) | `ad_domain_controller` |
+| eid: `user/…` (members and guests) · `app/…` · `role/…` | `entra_user` · `entra_application` · `entra_directory_role` |
+| eid: `policy/…` · `authmethod/…` · `setting/…` · `domain/…` | `entra_conditional_access_policy` · `entra_authentication_method` · `entra_setting` · `entra_domain` |
+| `domain/<dns>` (ad) · `tenant/<name>` (eid) | the audited `ad_domain` (id = DNS name) / `entra_tenant` (id = tenant id) |
+
+Every object's `parent_component_id` is the domain / tenant. `finding_id` = sha256(check, object resource), or (check, domain / tenant id) for a
+directory-wide finding (the tenant name can change; its id cannot), so the same account has the same id for the same check in the next scan.
+`type`: `secret` (a password in a readable attribute), `hardening` (a missing protection: password policy, MFA / Conditional Access baseline,
+LAPS, LDAP signing …), `misconfig` (everything else).
+
+## Versions
+
+* `0.2.0` — adds the `identity` value of `metadata.scan_info.scan_family` (ubel-ad, ubel-eid) and its inventory types (`ad_*`, `entra_*`,
+  `directory_object`). Nothing is removed or renamed: apart from the `schema` value, a `0.1.0` report has the same shape. A consumer that
+  validates strictly against `0.1.0.json` rejects `identity` reports, which is why the version was raised.
+* `0.1.0` — the first published contract (`../schemas/0.1.0.json`).
 
 ## Following a finding across scans
 

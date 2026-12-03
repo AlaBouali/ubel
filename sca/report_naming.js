@@ -26,6 +26,7 @@
 //     cloud               .cloud
 //     vm / k8s            .vm  .k8s         (ubel-vm host / virtual-machine hardening, ubel-k8s Kubernetes)
 //     runtime             .runtime          (ubel-runtime: the applications running on a machine)
+//     ad / eid            .ad  .eid         (ubel-ad Active Directory domain, ubel-eid Microsoft Entra ID tenant)
 //
 // Compound extensions keep their own suffix after the tag:
 //     latest.sca.json   latest.sca.html   latest.sca.cdx.json   latest.sca.sarif.json
@@ -34,7 +35,7 @@
 // kept in one place — $HOME/.ubel/history/<asset_id>/ — no mode folder, the tag in the
 // file name says what produced it. <mode> (used by latest_reports/ and asset_type) is
 //
-//     sca  firewall  os  licenses  secrets  sast  malware  cloud  vm  k8s  runtime  easm  host  domain  url
+//     sca  firewall  os  licenses  secrets  sast  malware  cloud  vm  k8s  runtime  ad  eid  easm  host  domain  url
 //
 // ("firewall" = check/install for npm/pnpm/bun/yarn/composer/pip/pipx/uv/conda/
 // cargo; "os" = check/install for apt/dnf/yum). The "latest" copies stay
@@ -74,7 +75,7 @@
 // report, SBOM, SARIF and the history zip all carry the id you passed.
 //
 // Asset type: the history mode the scan files under (see above) — sca, firewall,
-// os, licenses, secrets, sast, malware, cloud, vm, k8s, runtime, easm, host, domain, url.
+// os, licenses, secrets, sast, malware, cloud, vm, k8s, runtime, ad, eid, easm, host, domain, url.
 //
 // Where the tag is used:
 //   • "latest" copies   .ubel/reports/latest.<tag>.<ext>
@@ -665,7 +666,7 @@ export function getRuntimeAssetId() {
 //   UBEL-<tag>-<asset_id>-<report_uuid>
 //
 //   <tag>          the report's file tag (sca, npm_firewall, licenses, secrets, sast,
-//                  malware, cloud, vm, k8s, runtime, url, domain, host, easm) — see reportFileName()
+//                  malware, cloud, vm, k8s, runtime, ad, eid, url, domain, host, easm) — see reportFileName()
 //   <asset_id>     the scan's asset id, embedded whole (32 hex, no hyphens); 32 zeros
 //                  when the scan has no asset id
 //   <report_uuid>  a fresh random UUID v4 without hyphens (32 hex), unique to this report
@@ -705,7 +706,7 @@ export function parseReportId(id) {
 }
 
 /** The only values `asset_type` can take. */
-export const ASSET_TYPES = Object.freeze(["codebase", "cloud", "easm", "machine", "agent", "editor", "docker", "mobile", "vm", "k8s", "runtime"]);
+export const ASSET_TYPES = Object.freeze(["codebase", "cloud", "easm", "machine", "agent", "editor", "docker", "mobile", "vm", "k8s", "runtime", "ad", "eid"]);
 
 // scan_scope values that are about a machine rather than a repository.
 const MACHINE_SCOPES = new Set(["developer_platform", "cli_tool", "linux_machine"]);
@@ -722,6 +723,8 @@ const MACHINE_SCOPES = new Set(["developer_platform", "cli_tool", "linux_machine
  *   mode vm (ubel-vm)                                   → vm
  *   mode k8s (ubel-k8s)                                 → k8s
  *   mode runtime (ubel-runtime)                         → runtime
+ *   mode ad (ubel-ad)                                   → ad
+ *   mode eid (ubel-eid)                                 → eid
  *   mode mobile (ubel-mobile)                           → mobile
  *   mode easm (and the EASM modes host / domain / url)  → easm
  *   everything else: modes sca, firewall, sast, malware
@@ -732,7 +735,7 @@ const MACHINE_SCOPES = new Set(["developer_platform", "cli_tool", "linux_machine
  *
  * @param {string} mode         history mode (see historyZipPath)
  * @param {string} [scanScope]  scan_scope of an SCA run, when there is one
- * @returns {"codebase"|"cloud"|"easm"|"machine"|"agent"|"editor"|"docker"|"mobile"|"vm"|"k8s"|"runtime"}
+ * @returns {"codebase"|"cloud"|"easm"|"machine"|"agent"|"editor"|"docker"|"mobile"|"vm"|"k8s"|"runtime"|"ad"|"eid"}
  */
 export function assetTypeFor(mode, scanScope) {
   if (scanScope === "agent") return "agent";
@@ -745,6 +748,8 @@ export function assetTypeFor(mode, scanScope) {
     case "vm":                                      return "vm";
     case "k8s":                                     return "k8s";
     case "runtime":                                 return "runtime";
+    case "ad":                                      return "ad";
+    case "eid":                                     return "eid";
     case "mobile":                                  return "mobile";
     case "easm": case "host": case "domain": case "url": return "easm";
     default:                                        return "codebase";

@@ -19,18 +19,19 @@ import * as appscan from './adapters/appscan.js';
 import * as mcp from './adapters/mcp.js';
 import * as easm from './adapters/easm.js';
 import * as runtime from './adapters/runtime.js';
+import * as identity from './adapters/identity.js';
 import { restore as restoreAppscan } from './adapters/appscan.js';
 import { restore as restoreMcp } from './adapters/mcp.js';
 
 export { SCHEMA_VERSION };
-const ADAPTERS = { sca, sast, cloud, posture, runtime, appscan, mcp, easm };
+const ADAPTERS = { sca, sast, cloud, posture, runtime, identity, appscan, mcp, easm };
 
 export function detectFamily(p) {
   if (!isObj(p)) return null;
   if (isObj(p.scan_info) && isObj(p.tool_info)) return 'sca';
   if (isObj(p.meta) && Array.isArray(p.results)) return 'sast';
   if (Array.isArray(p.apps) && typeof p.schema === 'string') return p.apps.some((a) => a && a.platform === 'mcp') ? 'mcp' : 'appscan';   // MCP servers are not apps: own family, own inventory
-  if (isObj(p.profile) && Array.isArray(p.checks)) return p.profile.key === 'runtime' ? 'runtime' : 'posture';
+  if (isObj(p.profile) && Array.isArray(p.checks)) return p.profile.key === 'runtime' ? 'runtime' : (p.profile.key === 'ad' || p.profile.key === 'eid') ? 'identity' : 'posture';   // ubel-ad / ubel-eid share the vm payload
   if (Array.isArray(p.providers) && Array.isArray(p.findings)) return 'cloud';
   if (Array.isArray(p.scope) && Array.isArray(p.inventory) && ('assets' in p || 'targets' in p)) return 'easm';
   return null;
@@ -59,7 +60,7 @@ export function toCanonical(payload, opts = {}) {
   const findings = t.findings;
   const inventory = t.inventory;
   t.metadata.scan_info.is_blocked = isBlocked(t.policy, findings);
-  // scan_family: which translator produced the report (sca · sast · cloud · posture (vm / k8s) · runtime · easm · appscan · mcp), next to scan_type (the tool)
+  // scan_family: which translator produced the report (sca · sast · cloud · posture (vm / k8s) · runtime · identity (ad / eid) · easm · appscan · mcp), next to scan_type (the tool)
   const si = {};
   for (const [k, v] of Object.entries(t.metadata.scan_info)) { si[k] = v; if (k === 'scan_type') si.scan_family = family; }
   t.metadata.scan_info = si;

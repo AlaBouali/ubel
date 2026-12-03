@@ -26,6 +26,7 @@ was seen on it. SAST, SCA and cloud reports are not affected.
 | | a container; the container engine not inspected | `behavior.container`, `coverage.containers` | `container` (id `container:<name>`), `container_engine` | name, socket |
 | | a Node.js process inspected / not inspected | `behavior.inspection`, `coverage.inspection` | the program (`application`) | scope, program |
 | vm · k8s · runtime | a passed / not-assessed check | the check id | the audited host (`host`) or cluster (`kubernetes_cluster`) | check, subject |
+| ad · eid | a passed / not-assessed check | the check id | the audited domain (`ad_domain`) or tenant (`entra_tenant`) | check, domain / tenant id |
 | easm | an open port on a host | `exposure.port.<port>` | the port (`network_service`, id `host:port`) | host, port |
 
 `finding_id` is derived from what the observation is about, never from a pid, a count or a position, so the same observation has the same
@@ -53,6 +54,8 @@ see ./SCHEMA.md for the contract every report follows.
   Before, every host with port 80 open shared one `finding_id`.
 * ubel-vm / ubel-k8s / ubel-runtime: passed and not-assessed checks point at the host or cluster, which is now in the inventory (it was
   missing for runtime, and the k8s checks had no component at all).
+* ubel-ad / ubel-eid (family `identity`): one finding per affected account / computer / guest / role assignee / application, each an inventory
+  entry under the domain / tenant (see ./SCHEMA.md).
 * New inventory types: `api`, `process`, `container_engine`, `kubernetes_cluster`; `network_service` also for EASM; `host`
   also for runtime. Reports show them in `stats.inventory.by_type`.
 

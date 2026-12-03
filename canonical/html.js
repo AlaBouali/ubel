@@ -6,7 +6,7 @@
 // module's own code, copied verbatim into client/<family>.js and fed the original `details` of every entry. client/shell.js is
 // the part common to all modules (dashboard, lists with filters, scopes, stats, policy, system info). client/diffs.js is the Diffs tab's
 // severity view (cards per severity level; a searchable, paginated Title / Type table in the modal), shared by all families; every count the Dashboard and the Stats tab show comes from canonical/counts.js (stats.findings / stats.inventory); the per-framework
-// compliance diffs stay in each family's own code. The vm / k8s / runtime reports (bundle
+// compliance diffs stay in each family's own code. The vm / k8s / runtime / ad / eid reports (bundle
 // posture) also carry client/scvuln.js — the SCA vulnerability modal — when they hold sc_vuln / sc_infection findings or a package list (SCA package items); so do the
 // app-scan reports (package / binary / mobile / mcp) when they hold sc_vuln / sc_infection findings: each opens on its own, not inside its dependency's modal.
 // In the app-scan reports that modal has no Policy Violations / Reachability Analysis sections (client/scvuln.js isAppScan); it shows KEV / EPSS like the SCA report.
@@ -29,8 +29,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const forScript = (o) => JSON.stringify(o).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 
 // adapter family → client bundle
-const BUNDLE = { sca: 'sca', sast: 'sast', cloud: 'cloud', posture: 'posture', runtime: 'posture', appscan: 'appscan', mcp: 'mcp', easm: 'easm' };
-const SCAN_TYPE_FAMILY = { analyze: 'sast', malware: 'sast', cloud: 'cloud', vm: 'posture', k8s: 'posture', runtime: 'posture', url: 'easm', domain: 'easm', host: 'easm', easm: 'easm',
+const BUNDLE = { sca: 'sca', sast: 'sast', cloud: 'cloud', posture: 'posture', runtime: 'posture', identity: 'posture', appscan: 'appscan', mcp: 'mcp', easm: 'easm' };
+const SCAN_TYPE_FAMILY = { analyze: 'sast', malware: 'sast', cloud: 'cloud', vm: 'posture', k8s: 'posture', runtime: 'posture', ad: 'identity', eid: 'identity', url: 'easm', domain: 'easm', host: 'easm', easm: 'easm',
   mobile: 'appscan', binary: 'appscan', package: 'appscan', 'mcp-client': 'mcp', 'mcp-server': 'mcp', mcp_client: 'mcp', mcp_server: 'mcp' };
 
 export function familyOfCanon(canon) {
@@ -88,7 +88,7 @@ export async function generateCanonicalHtml(canon, opts = {}) {
   const [tailwind, chartjs, googleFonts] = await Promise.all([getTailwindScript(), getChartJSScript(), getGoogleFontsScript()]);
   const bundle = BUNDLE[family] || family;
   const si = canon?.metadata?.scan_info || {};
-  const label = { analyze: 'SAST', malware: 'Malicious Code Scan', 'mcp-client': 'MCP Client', 'mcp-server': 'MCP Server', mcp_client: 'MCP Client', mcp_server: 'MCP Server' }[String(si.scan_type || '').toLowerCase()] || String(si.scan_type || 'security').toUpperCase();
+  const label = { analyze: 'SAST', malware: 'Malicious Code Scan', 'mcp-client': 'MCP Client', 'mcp-server': 'MCP Server', mcp_client: 'MCP Client', mcp_server: 'MCP Server', ad: 'Active Directory', eid: 'Entra ID' }[String(si.scan_type || '').toLowerCase()] || String(si.scan_type || 'security').toUpperCase();
   const title = `UBEL ${label} — Security Report`;
   const part = read(`${bundle}.html`);
   const pick = (id) => { const m = part.match(new RegExp(`<section id="section-${id}".*?</section>`, 's')); return m ? m[0] : ''; };

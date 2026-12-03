@@ -2,11 +2,11 @@ name: 'UBEL Security Scan and dependencies firewall'
 description: 'Supply-chain, secrets, SAST, cloud misconfiguration, VM hardening, Kubernetes, mobile app, native binary, dependency-release and MCP server / client scanning via UBEL'
 inputs:
   command:
-    description: 'Which UBEL bin to run: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, mobile, binary, package, mcp-client, mcp-server, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom'
+    description: 'Which UBEL bin to run: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, ad, eid, mobile, binary, package, mcp-client, mcp-server, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom'
     required: true
   version:
     description: 'Pinned @arcane-spark/ubel-node version'
-    default: '0.27.1'
+    default: '0.28.0'
   args:
     description: 'Extra flags, e.g. --fail-on high'
     default: ''
@@ -112,6 +112,13 @@ runs:
     # with no credentials at all. Both exit 0 only when the `--fail-on` gate passed AND every applicable check was
     # evaluated: exit 2 = the gate tripped (or bad arguments), exit 3 = part of the baseline could not be evaluated
     # (permission denied, a forbidden Kubernetes list ...); add `--allow-partial` to `args` to accept it.
+    #
+    # `ad` (`ubel-ad`) audits an Active Directory domain over LDAPS: pass `args: --server <dc> --user <upn> --ca-file <pem>`
+    # and put the bind password in the UBEL_AD_PASSWORD env var (from a secret) — it is never accepted as an argument.
+    # `eid` (`ubel-eid`) audits a Microsoft Entra ID tenant through Microsoft Graph: set AZURE_TENANT_ID, AZURE_CLIENT_ID and
+    # AZURE_CLIENT_SECRET (from secrets) on this step for an app registration that holds READ-ONLY Graph permissions
+    # (Policy.Read.All, Directory.Read.All, User.Read.All, Application.Read.All, RoleManagement.Read.Directory,
+    # AuditLog.Read.All). Same gate and exit codes as `vm` / `k8s`: exit 3 = a check could not be evaluated.
     #
     # `mobile` (`ubel-mobile`) and `binary` (`ubel-binary`) scan a BUILT ARTIFACT, not
     # the checked-out project: `args` is the path of the file, e.g. `app-release.apk` /
@@ -224,10 +231,10 @@ runs:
         UBEL_ACTION_ARGS:    ${{ inputs.args }}
       run: |
         case "$UBEL_ACTION_COMMAND" in
-          sast|mal|chunk|cicd|agent|platform|secrets|license|cloud|vm|k8s|mobile|binary|package|mcp-client|mcp-server|url|domain|host|easm|npm|pnpm|bun|yarn|docker|pip|pipx|uv|conda|poetry|cargo|bundle|go|dotnet|dart|flutter|swift|composer|apt|dnf|yum|resbom|sbom)
+          sast|mal|chunk|cicd|agent|platform|secrets|license|cloud|vm|k8s|ad|eid|mobile|binary|package|mcp-client|mcp-server|url|domain|host|easm|npm|pnpm|bun|yarn|docker|pip|pipx|uv|conda|poetry|cargo|bundle|go|dotnet|dart|flutter|swift|composer|apt|dnf|yum|resbom|sbom)
             ;;
           *)
-            echo "::error::Unknown command '$UBEL_ACTION_COMMAND' — must be one of: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, mobile, binary, package, mcp-client, mcp-server, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom"
+            echo "::error::Unknown command '$UBEL_ACTION_COMMAND' — must be one of: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, ad, eid, mobile, binary, package, mcp-client, mcp-server, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom"
             exit 1
             ;;
         esac
