@@ -30,7 +30,7 @@ const forScript = (o) => JSON.stringify(o).replace(/</g, '\\u003c').replace(/>/g
 
 // adapter family → client bundle
 const BUNDLE = { sca: 'sca', sast: 'sast', cloud: 'cloud', posture: 'posture', runtime: 'posture', identity: 'posture', appscan: 'appscan', mcp: 'mcp', easm: 'easm' };
-const SCAN_TYPE_FAMILY = { analyze: 'sast', malware: 'sast', cloud: 'cloud', vm: 'posture', k8s: 'posture', runtime: 'posture', ad: 'identity', eid: 'identity', url: 'easm', domain: 'easm', host: 'easm', easm: 'easm',
+const SCAN_TYPE_FAMILY = { analyze: 'sast', malware: 'sast', cloud: 'cloud', vm: 'posture', k8s: 'posture', repo: 'posture', runtime: 'posture', ad: 'identity', eid: 'identity', url: 'easm', domain: 'easm', host: 'easm', easm: 'easm',
   mobile: 'appscan', binary: 'appscan', package: 'appscan', 'mcp-client': 'mcp', 'mcp-server': 'mcp', mcp_client: 'mcp', mcp_server: 'mcp', 'agent-skill': 'mcp', agent_skill: 'mcp' };
 
 export function familyOfCanon(canon) {
@@ -88,7 +88,7 @@ export async function generateCanonicalHtml(canon, opts = {}) {
   const [tailwind, chartjs, googleFonts] = await Promise.all([getTailwindScript(), getChartJSScript(), getGoogleFontsScript()]);
   const bundle = BUNDLE[family] || family;
   const si = canon?.metadata?.scan_info || {};
-  const label = { analyze: 'SAST', malware: 'Malicious Code Scan', 'mcp-client': 'MCP Client', 'mcp-server': 'MCP Server', mcp_client: 'MCP Client', mcp_server: 'MCP Server', 'agent-skill': 'Agent Skill', agent_skill: 'Agent Skill', ad: 'Active Directory', eid: 'Entra ID' }[String(si.scan_type || '').toLowerCase()] || String(si.scan_type || 'security').toUpperCase();
+  const label = { analyze: 'SAST', malware: 'Malicious Code Scan', 'mcp-client': 'MCP Client', 'mcp-server': 'MCP Server', mcp_client: 'MCP Client', mcp_server: 'MCP Server', 'agent-skill': 'Agent Skill', agent_skill: 'Agent Skill', ad: 'Active Directory', eid: 'Entra ID', repo: 'Repository' }[String(si.scan_type || '').toLowerCase()] || String(si.scan_type || 'security').toUpperCase();
   const title = `UBEL ${label} — Security Report`;
   const part = read(`${bundle}.html`);
   const pick = (id) => { const m = part.match(new RegExp(`<section id="section-${id}".*?</section>`, 's')); return m ? m[0] : ''; };

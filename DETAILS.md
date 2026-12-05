@@ -21,6 +21,7 @@ UBEL is a zero-dependency, source-available (internal-use-only; see [License](#l
 - **Runtime** — `ubel-runtime` assesses the applications that are running on a Linux machine right now: how each process is confined, what it listens on, the native libraries it has mapped, whether the Node.js release it runs is past its end of life, credentials left in process environments and command lines, and the configuration of running Docker / Podman containers. Opt-in `--inspect` looks inside Node.js processes to tell which script files are really loaded, opt-in `--probe` checks loopback services. Node built-ins only — no third-party libraries, no external programs, no network request. See [runtime/README.md](https://github.com/AlaBouali/ubel/blob/main/runtime/README.md).
 - **Active Directory** — audits one domain through read-only LDAP over LDAPS or StartTLS with a hand-written LDAP client: password policy, account hygiene, Kerberoasting / AS-REP roasting and delegation, privileged groups (nested membership resolved by the domain controller), DCSync and other dangerous ACLs on the domain object, AdminSDHolder, privileged groups and GPOs, trusts and AD CS templates. No third-party libraries, no `ldapsearch` / PowerShell, no subprocesses; passwords and LAPS secrets are never requested. Runs via `ubel-ad`. See [ad/README.md](https://github.com/AlaBouali/ubel/blob/main/ad/README.md).
 - **Microsoft Entra ID** — audits one tenant through read-only Microsoft Graph v1.0 calls: Conditional Access and MFA coverage, authentication methods, privileged roles and PIM, application credentials, Graph permissions and tenant-wide consent, users and guests, tenant settings. Authentication (secret, certificate assertion, device code, managed identity) uses only `fetch` and `node:crypto`. Runs via `ubel-eid`. See [eid/README.md](https://github.com/AlaBouali/ubel/blob/main/eid/README.md).
+- **Repository** — audits the git repository it is run in: GitHub Actions workflows and composite actions (token permissions, script injection, pull-request checkouts in privileged workflows, self-hosted runners, unpinned actions, and the advisories OSV.dev holds for the actions in use under the `GitHub Actions` ecosystem), git posture (credentials in remotes, repository-local configuration, committed secret-bearing files, signatures, secrets in history, maintenance files) and, only with `--github-token` (read-only GET calls), the settings GitHub keeps for it: branch protection, Actions defaults, secret scanning, environments and deploy keys. Local by default; `--offline` removes all network traffic. Runs via `ubel-repo`. See [repo/README.md](https://github.com/AlaBouali/ubel/blob/main/repo/README.md).
 - **Cloud** — scans your AWS, GCP, and Azure accounts directly via each provider's own read-only API (live account state, not static IaC files) for misconfigurations: public storage/database/network exposure, over-permissive IAM and cluster (AKS/GKE) authorization, missing encryption, and disabled audit logging (CloudTrail/GuardDuty/VPC flow logs), with a Diffs tab showing what changed since the previous scan. Runs via `ubel-cloud`. See [cloud/README.md](https://github.com/AlaBouali/ubel/blob/main/cloud/README.md).
 - **Mobile** — `ubel-mobile` statically analyses an Android `.apk` / `.aab` (and split bundles `.xapk` / `.apks` / `.apkm`) or iOS `.ipa` for hardcoded secrets, insecure storage and data handling and misconfigurations, mapped to OWASP MASVS, using only Node built-ins (no third-party libraries, no `aapt` / `apktool` / `jadx` / `otool`). It also reads React Native / Hermes, Flutter, Unity and Xamarin app code, checks every native library's hardening per ABI, detects packers and obfuscators, builds a behavior inventory with the remote hosts the app names, and looks up the components bundled in its native libraries (banners → NVD, Go / Rust → OSV.dev). The app is never executed or uploaded; `--online` (off by default) adds three read-only checks against hosts the app names. See [Mobile](#mobile--android--ios-app-scanning) and [mobile/README.md](https://github.com/AlaBouali/ubel/blob/main/mobile/README.md).
 - **Binary** — `ubel-binary` statically analyses one native ELF, Mach-O (thin or fat) or PE executable or library: build hardening, risky imports, a behavior inventory with direct call sites, hardcoded secrets, remote hosts and known-vulnerable components (C/C++ version banners → NVD; Go modules, Rust crates and the npm / Python packages of pkg, Node SEA, Bun and PyInstaller applications → OSV.dev). Nothing is executed or loaded, and a failed lookup is an incomplete analysis (exit 3), never a clean result. See [Binary](#binary--native-executables-and-libraries) and [binary/README.md](https://github.com/AlaBouali/ubel/blob/main/binary/README.md).
@@ -66,6 +67,7 @@ This installs the binaries for the SCA/firewall CLI, the SAST module, the cloud 
 | `ubel-k8s` | Kubernetes | Read-only audit of a live cluster (or `--manifests` files): Pod Security Standards, RBAC, network exposure, namespace guardrails, control plane / nodes |
 | `ubel-ad` | Active Directory | Read-only LDAP audit of a domain: password policy, account hygiene, roasting / delegation, privileged groups, dangerous ACLs, trusts, AD CS templates |
 | `ubel-eid` | Microsoft Entra ID | Read-only Microsoft Graph audit of a tenant: Conditional Access / MFA, privileged roles / PIM, app credentials and consent, users / guests, tenant settings |
+| `ubel-repo` | Repository | Audit of the git repository ubel is run in: GitHub Actions workflows (permissions, script injection, `pull_request_target` checkouts, runners, pinning, OSV.dev advisories for the actions), git posture, and with `--github-token` branch protection, Actions defaults, secret scanning, environments and deploy keys |
 | `ubel-runtime` | Runtime | Scan of the applications running on a Linux machine from `/proc`: process hardening, listening services, native libraries, Node.js end of life, credentials in environments and command lines, running containers; `--inspect` (loaded script files of Node.js processes), `--probe` (loopback services) |
 | `ubel-cloud` | Cloud | Live AWS/GCP/Azure account scan via each provider's own API for misconfigurations — public exposure, IAM, encryption, audit logging — not a static IaC/manifest scan |
 | `ubel-mobile` | Mobile | Static scan of an Android `.apk` / `.aab` / `.xapk` / `.apks` / `.apkm` or iOS `.ipa` for hardcoded secrets, insecure storage and misconfigurations (MASVS), native-library hardening per ABI, framework code (React Native, Flutter, Unity, Xamarin), packers, a behavior inventory with remote hosts, and known-vulnerable bundled components, with no third-party libraries or external binaries. Exit `0` / `1` / `2` / `3` (`--fail-on`, `--allow-partial`); `--online` is opt-in — see [mobile/README.md](https://github.com/AlaBouali/ubel/blob/main/mobile/README.md) |
@@ -250,6 +252,39 @@ ubel-platform
 
 ---
 
+## Repository — GitHub Actions, git posture and GitHub settings
+
+`ubel-repo` audits the git repository it is run in (the working tree containing the current folder, or `--path`). Three layers, each reported
+with the same four outcomes as the other posture scanners — passed, failed, not applicable, **not assessed** (it applies but could not be
+evaluated; never a pass, exit `3` unless `--allow-partial`):
+
+- **Local, no token, no network** — `.github/workflows` and composite actions (permissions, `pull_request_target` checkouts of pull-request code,
+  `${{ }}` of untrusted input inside scripts and `GITHUB_ENV` writes, self-hosted runners for outsider-triggered workflows, `secrets: inherit`,
+  `curl | sh`, unpinned actions and images, credentials in the files) and the git side (credentials in remote URLs, `http.sslVerify=false`,
+  command-running repository config, committed and unignored secret-bearing files, signatures, secrets in history, SECURITY.md, CODEOWNERS,
+  Dependabot / Renovate).
+- **OSV.dev** — each third-party action is looked up as `{ "package": { "name": "owner/repo", "ecosystem": "GitHub Actions" } }`; release tags,
+  version comments of SHA pins and pinned commits are matched by OSV itself, and moving refs (branches, `v3`) are reported as *unresolved*
+  rather than clean. Only action names, versions and commit hashes are sent; `--offline` skips it, `UBEL_OSV_ENDPOINT` points it at a mirror.
+- **GitHub settings, only with `--github-token`** — branch protection and rulesets, Actions defaults, secret scanning and push protection,
+  Dependabot alerts, environments, deploy keys, open secret-scanning alerts, and whether a SHA pin matches the release named in its comment.
+  Read-only GET requests; the token (`env:NAME`, `file:PATH` or literal) goes only to the API host and never into a report. Without it these checks
+  are *not applicable*; a call GitHub refuses is *not assessed* with GitHub's own reason.
+
+```bash
+ubel-repo                                     # workflows + git posture + OSV.dev
+ubel-repo --offline                           # no network at all
+ubel-repo --github-token env:GITHUB_TOKEN     # plus the settings GitHub keeps for the repository
+```
+
+Reports are tagged `repo` and filed under the project folder's asset (asset type `codebase`), so they sit beside the project's SCA and SAST
+reports; findings are mapped to the usual frameworks plus the OWASP Top 10 CI/CD Security Risks.
+
+**Full documentation — every check, the token's permissions, the OSV matching rules and the limits:**
+[**repo/README.md**](https://github.com/AlaBouali/ubel/blob/main/repo/README.md)
+
+---
+
 ## Re-scanning an SBOM — `ubel-resbom`
 
 `ubel-resbom` is the one SCA binary that doesn't look at a project. It takes a CycloneDX SBOM that UBEL wrote earlier (`.ubel/reports/latest.<tag>.cdx.json`, or `report.<tag>.cdx.json` out of an unzipped history bundle), reads the components and the dependency graph from it, and runs the engine's normal pipeline over them: OSV/NVD lookup, KEV/EPSS enrichment, policy, suggested fixes, executive summary, and the JSON / HTML / SBOM / SARIF reports. No package manager runs, no lockfile is read, nothing is installed or reverted — so it works on a machine with none of the project's tooling, and there is no `check` / `install` mode.
@@ -352,7 +387,7 @@ Surfaced per-package in the HTML report's inventory table and detail view, as `l
 
 Every finding produced anywhere in UBEL — SCA vulnerabilities and secrets, SAST vulnerability and malicious-code findings, Cloud misconfigurations, and Mobile and Binary findings — is mapped onto industry compliance/security frameworks by default, no separate flag needed. All modules share one mapping engine (`sca/compliance_mappings.js`): a finding is assigned one or more internal risk categories (e.g. `injection`, `public_exposure`, `vulnerable_components`), and each category carries a fixed list of framework control references, so the same underlying risk maps identically whether it was found by the dependency scanner, the AI SAST pipeline, the cloud scanner, or the mobile / binary scanners. Mobile findings are additionally tied to their catalogued OWASP MASVS control, and Mobile / Binary findings are mapped to framework references where a CWE mapping exists.
 
-**Frameworks:** OWASP Top 10 (2021), PCI DSS v4.0, HIPAA Security Rule, SOC 2 (Trust Services Criteria), ISO/IEC 27001:2022 (Annex A), NIST SP 800-53 Rev. 5, GDPR, and CIS Controls v8.
+**Frameworks:** OWASP Top 10 (2021), PCI DSS v4.0, HIPAA Security Rule, SOC 2 (Trust Services Criteria), ISO/IEC 27001:2022 (Annex A), NIST SP 800-53 Rev. 5, GDPR, and CIS Controls v8 (plus MITRE ATT&CK for `ubel-ad` / `ubel-eid`, and the OWASP Top 10 CI/CD Security Risks for `ubel-repo`).
 
 Every finding gets a `compliance` object (categories + per-framework control list); every report gets a top-level `compliance_summary` aggregating all findings into per-framework/per-control finding counts. Surfaced in a dedicated Compliance tab in every module's HTML report, in the JSON report's `compliance`/`compliance_summary` fields, and — for SCA and SAST, which emit SARIF — as `compliance`/`compliance_categories`/`compliance_frameworks` properties on SARIF rules and results.
 
@@ -660,7 +695,7 @@ misconfiguration-check list:**
 
 ## CI/CD Integration
 
-All binaries exit non-zero on findings that clear their respective gate, so any of them fit natively into a CI runner. `ubel-sast`, `ubel-mal`, `ubel-cloud`, `ubel-vm`, `ubel-k8s`, `ubel-ad`, `ubel-eid`, `ubel-mobile`, `ubel-binary` and `ubel-package` also exit non-zero when part of the assessment did not run — code that was not analyzed, a requested cloud provider that was skipped or stopped part-way, or part of an app package / binary that could not be read or looked up (exit `3` for cloud, vm, k8s, ad, eid, mobile, binary and package; `--allow-partial` accepts it). `ubel-mobile`, `ubel-binary` and `ubel-package` exit `2` when their `--fail-on` gate trips or the arguments are bad.
+All binaries exit non-zero on findings that clear their respective gate, so any of them fit natively into a CI runner. `ubel-sast`, `ubel-mal`, `ubel-cloud`, `ubel-vm`, `ubel-k8s`, `ubel-ad`, `ubel-eid`, `ubel-repo`, `ubel-mobile`, `ubel-binary` and `ubel-package` also exit non-zero when part of the assessment did not run — code that was not analyzed, a requested cloud provider that was skipped or stopped part-way, or part of an app package / binary that could not be read or looked up (exit `3` for cloud, vm, k8s, ad, eid, repo, mobile, binary and package; `--allow-partial` accepts it). `ubel-mobile`, `ubel-binary` and `ubel-package` exit `2` when their `--fail-on` gate trips or the arguments are bad.
 
 ### GitHub Actions — using the packaged action
 

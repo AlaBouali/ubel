@@ -26,6 +26,7 @@ was seen on it. SAST, SCA and cloud reports are not affected.
 | | a container; the container engine not inspected | `behavior.container`, `coverage.containers` | `container` (id `container:<name>`), `container_engine` | name, socket |
 | | a Node.js process inspected / not inspected | `behavior.inspection`, `coverage.inspection` | the program (`application`) | scope, program |
 | vm · k8s · runtime | a passed / not-assessed check | the check id | the audited host (`host`) or cluster (`kubernetes_cluster`) | check, subject |
+| repo | a passed / not-assessed check | the check id | the audited repository (`repository`) | check, subject |
 | ad · eid | a passed / not-assessed check | the check id | the audited domain (`ad_domain`) or tenant (`entra_tenant`) | check, domain / tenant id |
 | easm | an open port on a host | `exposure.port.<port>` | the port (`network_service`, id `host:port`) | host, port |
 

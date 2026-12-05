@@ -2,7 +2,7 @@ name: 'UBEL Security Scan and dependencies firewall'
 description: 'Supply-chain, secrets, SAST, cloud misconfiguration, VM hardening, Kubernetes, mobile app, native binary, dependency-release and MCP server / client scanning via UBEL'
 inputs:
   command:
-    description: 'Which UBEL bin to run: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, ad, eid, mobile, binary, package, mcp-client, mcp-server, agent-skill, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom'
+    description: 'Which UBEL bin to run: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, ad, eid, repo, mobile, binary, package, mcp-client, mcp-server, agent-skill, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom'
     required: true
   version:
     description: 'Pinned @arcane-spark/ubel-node version'
@@ -119,6 +119,16 @@ runs:
     # AZURE_CLIENT_SECRET (from secrets) on this step for an app registration that holds READ-ONLY Graph permissions
     # (Policy.Read.All, Directory.Read.All, User.Read.All, Application.Read.All, RoleManagement.Read.Directory,
     # AuditLog.Read.All). Same gate and exit codes as `vm` / `k8s`: exit 3 = a check could not be evaluated.
+    #
+    # `repo` (`ubel-repo`) audits the repository checked out in the workspace: its GitHub Actions workflows, its git
+    # posture and the advisories OSV.dev holds for the actions it uses (only action names and versions are sent; set
+    # UBEL_OSV_ENDPOINT for a mirror, or `args: --offline` for no network at all). Add `fetch-depth: 0` to the checkout
+    # step for the history checks (signatures, secrets in history). Settings kept on GitHub (branch protection, Actions
+    # defaults, secret scanning, environments, deploy keys) are read only when you pass a token with
+    # `args: --github-token env:GH_AUDIT_TOKEN` and set GH_AUDIT_TOKEN on this step from a secret: use a READ-ONLY
+    # fine-grained token or GitHub App token (the workflow's own GITHUB_TOKEN cannot read most of these settings; a
+    # check GitHub refuses is reported as not assessed, exit 3). Without a token those checks are not applicable.
+    # Same gate and exit codes as `vm` / `k8s`.
     #
     # `mobile` (`ubel-mobile`) and `binary` (`ubel-binary`) scan a BUILT ARTIFACT, not
     # the checked-out project: `args` is the path of the file, e.g. `app-release.apk` /
@@ -239,10 +249,10 @@ runs:
         UBEL_ACTION_ARGS:    ${{ inputs.args }}
       run: |
         case "$UBEL_ACTION_COMMAND" in
-          sast|mal|chunk|cicd|agent|platform|secrets|license|cloud|vm|k8s|ad|eid|mobile|binary|package|mcp-client|mcp-server|agent-skill|url|domain|host|easm|npm|pnpm|bun|yarn|docker|pip|pipx|uv|conda|poetry|cargo|bundle|go|dotnet|dart|flutter|swift|composer|apt|dnf|yum|resbom|sbom)
+          sast|mal|chunk|cicd|agent|platform|secrets|license|cloud|vm|k8s|ad|eid|repo|mobile|binary|package|mcp-client|mcp-server|agent-skill|url|domain|host|easm|npm|pnpm|bun|yarn|docker|pip|pipx|uv|conda|poetry|cargo|bundle|go|dotnet|dart|flutter|swift|composer|apt|dnf|yum|resbom|sbom)
             ;;
           *)
-            echo "::error::Unknown command '$UBEL_ACTION_COMMAND' — must be one of: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, ad, eid, mobile, binary, package, mcp-client, mcp-server, agent-skill, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom"
+            echo "::error::Unknown command '$UBEL_ACTION_COMMAND' — must be one of: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, ad, eid, repo, mobile, binary, package, mcp-client, mcp-server, agent-skill, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom"
             exit 1
             ;;
         esac

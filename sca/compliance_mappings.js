@@ -81,6 +81,8 @@ const FRAMEWORKS = {
   // Adversary technique references for the identity scanners (ubel-ad / ubel-eid). Unversioned on purpose: technique ids are
   // stable across ATT&CK releases, but the catalogue is revised twice a year.
   mitre_attack:           { name: 'MITRE ATT&CK (Enterprise)',               version: null },
+  // Pipeline-specific risks for the repository scanner (ubel-repo): GitHub Actions workflows, action supply chain, branch / repository settings.
+  owasp_cicd_top10:       { name: 'OWASP Top 10 CI/CD Security Risks',        version: '2022' },
 };
 
 // ── Category → framework control references ────────────────────────────────
@@ -1391,6 +1393,76 @@ function getComplianceForEidCheck(checkId) { return buildIdentityCompliance(EID_
 function getFrameworkIdsForEidCheck(checkId) { const c = getComplianceForEidCheck(checkId); return c ? c.frameworks.map((f) => f.id) : []; }
 
 
+// ── Repository scanner (ubel-repo): GitHub Actions, git posture, GitHub settings ─────────────────────────────────
+// check id → { categories, cicd: [OWASP CI/CD Top 10 id…] }. Control texts for categories live in CATEGORY_CONTROLS above; the CI/CD
+// Top 10 risk is attached per check (like the MITRE techniques of the identity scanners).
+const CICD_TITLES = {
+  'CICD-SEC-1': 'Insufficient Flow Control Mechanisms', 'CICD-SEC-2': 'Inadequate Identity and Access Management', 'CICD-SEC-3': 'Dependency Chain Abuse',
+  'CICD-SEC-4': 'Poisoned Pipeline Execution (PPE)', 'CICD-SEC-5': 'Insufficient PBAC (Pipeline-Based Access Controls)', 'CICD-SEC-6': 'Insufficient Credential Hygiene',
+  'CICD-SEC-7': 'Insecure System Configuration', 'CICD-SEC-8': 'Ungoverned Usage of 3rd Party Services', 'CICD-SEC-9': 'Improper Artifact Integrity Validation',
+  'CICD-SEC-10': 'Insufficient Logging and Visibility',
+};
+const rm = (categories, cicd = []) => ({ categories, cicd });
+
+const REPO_CHECK_MAP = {
+  'repo-wf-permissions-missing':          rm(['iam_misconfiguration'], ['CICD-SEC-5']),
+  'repo-wf-permissions-write-all':        rm(['iam_misconfiguration', 'privileged_access'], ['CICD-SEC-5']),
+  'repo-wf-permissions-workflow-write':   rm(['iam_misconfiguration', 'privileged_access'], ['CICD-SEC-5']),
+  'repo-wf-pwn-request':                  rm(['injection', 'malicious_code_supply_chain'], ['CICD-SEC-4']),
+  'repo-wf-script-injection':             rm(['injection'], ['CICD-SEC-4']),
+  'repo-wf-env-write-untrusted':          rm(['injection'], ['CICD-SEC-4']),
+  'repo-wf-secrets-inherit':              rm(['secrets_management', 'iam_misconfiguration'], ['CICD-SEC-6']),
+  'repo-wf-self-hosted-runner':           rm(['security_misconfiguration', 'privileged_workload'], ['CICD-SEC-7']),
+  'repo-wf-curl-pipe-shell':              rm(['malicious_code_supply_chain'], ['CICD-SEC-3', 'CICD-SEC-9']),
+  'repo-wf-persist-credentials':          rm(['secrets_management'], ['CICD-SEC-6']),
+  'repo-wf-unsafe-commands':              rm(['injection', 'security_misconfiguration'], ['CICD-SEC-7']),
+  'repo-wf-hardcoded-secrets':            rm(['secrets_management'], ['CICD-SEC-6']),
+  'repo-action-unpinned':                 rm(['malicious_code_supply_chain'], ['CICD-SEC-3', 'CICD-SEC-8']),
+  'repo-action-known-vulnerable':         rm(['vulnerable_components', 'malicious_code_supply_chain'], ['CICD-SEC-3']),
+  'repo-action-advisories-unresolved':    rm(['vulnerable_components', 'malicious_code_supply_chain'], ['CICD-SEC-3']),
+  'repo-action-pin-mismatch':             rm(['malicious_code_supply_chain'], ['CICD-SEC-3', 'CICD-SEC-9']),
+  'repo-git-remote-credentials':          rm(['secrets_management'], ['CICD-SEC-6']),
+  'repo-git-insecure-remote':             rm(['cryptography', 'malicious_code_supply_chain']),
+  'repo-git-ssl-verify-disabled':         rm(['cryptography', 'security_misconfiguration']),
+  'repo-git-exec-config':                 rm(['security_misconfiguration']),
+  'repo-git-credential-store':            rm(['secrets_management']),
+  'repo-git-tracked-sensitive-files':     rm(['secrets_management', 'sensitive_data_exposure'], ['CICD-SEC-6']),
+  'repo-git-unignored-sensitive-files':   rm(['secrets_management', 'sensitive_data_exposure'], ['CICD-SEC-6']),
+  'repo-git-commit-signing':              rm(['malicious_code_supply_chain'], ['CICD-SEC-1']),
+  'repo-git-history-secrets':             rm(['secrets_management'], ['CICD-SEC-6']),
+  'repo-git-dependency-updates':          rm(['vulnerable_components'], ['CICD-SEC-3']),
+  'repo-git-security-policy':             rm(['security_misconfiguration']),
+  'repo-git-codeowners':                  rm(['broken_access_control'], ['CICD-SEC-1']),
+  'repo-gh-branch-unprotected':           rm(['broken_access_control', 'security_misconfiguration'], ['CICD-SEC-1']),
+  'repo-gh-branch-no-reviews':            rm(['broken_access_control'], ['CICD-SEC-1']),
+  'repo-gh-branch-force-push':            rm(['broken_access_control', 'logging_monitoring'], ['CICD-SEC-1']),
+  'repo-gh-branch-no-status-checks':      rm(['security_misconfiguration'], ['CICD-SEC-1']),
+  'repo-gh-branch-admins-bypass':         rm(['broken_access_control', 'iam_misconfiguration'], ['CICD-SEC-1', 'CICD-SEC-2']),
+  'repo-gh-actions-token-default-write':  rm(['iam_misconfiguration', 'privileged_access'], ['CICD-SEC-5']),
+  'repo-gh-actions-can-approve-prs':      rm(['broken_access_control', 'iam_misconfiguration'], ['CICD-SEC-1', 'CICD-SEC-5']),
+  'repo-gh-actions-allow-all':            rm(['malicious_code_supply_chain'], ['CICD-SEC-8']),
+  'repo-gh-fork-pr-approval':             rm(['security_misconfiguration'], ['CICD-SEC-4']),
+  'repo-gh-secret-scanning-disabled':     rm(['secrets_management', 'security_misconfiguration'], ['CICD-SEC-6']),
+  'repo-gh-push-protection-disabled':     rm(['secrets_management', 'security_misconfiguration'], ['CICD-SEC-6']),
+  'repo-gh-dependabot-alerts-disabled':   rm(['vulnerable_components'], ['CICD-SEC-3']),
+  'repo-gh-secret-alerts-open':           rm(['secrets_management'], ['CICD-SEC-6']),
+  'repo-gh-environments-unprotected':     rm(['broken_access_control', 'iam_misconfiguration'], ['CICD-SEC-1', 'CICD-SEC-5']),
+  'repo-gh-deploy-keys-write':            rm(['iam_misconfiguration', 'secrets_management'], ['CICD-SEC-2']),
+};
+
+// ── Public API: repository scanner (ubel-repo) ───────────────────────────────────────────────────────────
+
+/** Compliance mapping for a ubel-repo finding, looked up by its `check` id: category controls plus the OWASP CI/CD Top 10 risk(s). */
+function getComplianceForRepoCheck(checkId) {
+  const m = REPO_CHECK_MAP[checkId];
+  let compliance = buildCompliance(m ? m.categories : ['security_misconfiguration']);
+  if (m) for (const id of m.cicd) compliance = addBenchmarkControl(compliance, { framework: 'owasp_cicd_top10', control: id, title: CICD_TITLES[id] });
+  return compliance;
+}
+/** Framework ids a ubel-repo check maps to (for the per-framework check posture). */
+function getFrameworkIdsForRepoCheck(checkId) { const c = getComplianceForRepoCheck(checkId); return c ? c.frameworks.map((f) => f.id) : []; }
+
+
 // ── Public API: EASM (ubel-url / ubel-domain) ────────────────────────────────
 
 /**
@@ -1526,6 +1598,9 @@ export {
   getComplianceForEidCheck,
   getFrameworkIdsForEidCheck,
   EID_CHECK_MAP,
+  getComplianceForRepoCheck,
+  getFrameworkIdsForRepoCheck,
+  REPO_CHECK_MAP,
   getComplianceForMisconfig,
   WEB_MISCONFIG_CATEGORY,
   WEB_MISCONFIG_CATEGORY_FALLBACK,

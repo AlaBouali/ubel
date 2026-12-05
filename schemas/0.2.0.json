@@ -158,7 +158,7 @@
                 "string",
                 "null"
               ],
-              "description": "the tool (npm, pip, docker, analyze, malware, cloud, vm, k8s, runtime, ad, eid, url, domain, host, easm, mobile, binary, package, mcp-client, mcp-server …): the module's own word"
+              "description": "the tool (npm, pip, docker, analyze, malware, cloud, vm, k8s, repo, runtime, ad, eid, url, domain, host, easm, mobile, binary, package, mcp-client, mcp-server …): the module's own word"
             },
             "scan_family": {
               "enum": [
@@ -614,7 +614,7 @@
         },
         "type": {
           "type": "string",
-          "description": "dependency, application, code, file, url, domain, ip, network_service, host, container, container_engine, cloud_resource, cloud_region, cloud_account, cloud_provider, kubernetes_resource, kubernetes_cluster, ad_domain, ad_user, ad_computer, ad_group, ad_principal, ad_gpo, ad_certificate_template, ad_certification_authority, ad_trust, ad_password_policy, ad_forest, ad_domain_controller, entra_tenant, entra_user, entra_application, entra_directory_role, entra_conditional_access_policy, entra_authentication_method, entra_setting, entra_domain, directory_object, filesystem, host_object, api, tool, process, artifact, scan_target …"
+          "description": "dependency, application, code, file, url, domain, ip, network_service, host, container, container_engine, cloud_resource, cloud_region, cloud_account, cloud_provider, kubernetes_resource, kubernetes_cluster, repository, repository_file, repository_object, git_object, github_setting, ad_domain, ad_user, ad_computer, ad_group, ad_principal, ad_gpo, ad_certificate_template, ad_certification_authority, ad_trust, ad_password_policy, ad_forest, ad_domain_controller, entra_tenant, entra_user, entra_application, entra_directory_role, entra_conditional_access_policy, entra_authentication_method, entra_setting, entra_domain, directory_object, filesystem, host_object, api, tool, process, artifact, scan_target …"
         },
         "status": {
           "type": "string",

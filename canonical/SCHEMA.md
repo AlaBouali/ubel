@@ -1,6 +1,6 @@
 # Canonical report — the contract (schema 0.2.0)
 
-Every UBEL scanner (SCA, SAST / malware, cloud, vm, k8s, ad, eid, runtime, EASM, mobile / binary / package / MCP) writes the same canonical
+Every UBEL scanner (SCA, SAST / malware, cloud, vm, k8s, repo, ad, eid, runtime, EASM, mobile / binary / package / MCP) writes the same canonical
 JSON. `canonical/index.js toCanonical()` runs each family's adapter and then `common.js normalizeReport()`, so everything below holds for
 **every** report, whatever the family. The machine-readable form is `../schemas/0.2.0.json` (JSON Schema 2020-12; `0.1.0.json` stays as published). A consumer (an API, the dashboard) can ingest, link and triage a report without reading any
 `details` object; `details` is the module's own record, kept for the module's own views and for humans.
@@ -21,7 +21,7 @@ JSON. `canonical/index.js toCanonical()` runs each family's adapter and then `co
 | `compliance_summary`, `executive_summary` | object \| null | family-specific |
 
 `metadata.scan_info.is_blocked` is `!policy.decision.allowed`. `metadata.scan_info.scan_family` says which translator produced the report:
-`sca` · `sast` (SAST and malware) · `cloud` · `posture` (vm, k8s) · `identity` (ad, eid) · `runtime` · `easm` · `appscan` (mobile, binary, package) · `mcp` (ubel-mcp-client, ubel-mcp-server, ubel-agent-skill); `scan_type`
+`sca` · `sast` (SAST and malware) · `cloud` · `posture` (vm, k8s, repo) · `identity` (ad, eid) · `runtime` · `easm` · `appscan` (mobile, binary, package) · `mcp` (ubel-mcp-client, ubel-mcp-server, ubel-agent-skill); `scan_type`
 next to it is the tool (`npm`, `analyze`, `url`, `mobile` …). Route on `scan_family`.
 
 ## Finding
@@ -90,7 +90,7 @@ Rules:
 |---|---|---|
 | `component_id` | string | **unique in the report** (an id two types would share becomes `<type>:<id>` for the second) and stable across scans |
 | `component_name` | string | |
-| `type` | string | `dependency`, `application`, `code`, `file`, `url`, `domain`, `ip`, `network_service`, `host`, `container`, `cloud_resource`, `cloud_region`, `cloud_account`, `cloud_provider`, `kubernetes_resource`, `kubernetes_cluster`, `api`, `process`, `artifact`, `scan_target` … An MCP report (`scan_family` `mcp`) has exactly three: `remote_mpc_server` (id = the server's URL), `remote_mpc_tool` (id = `<server url>:<tool>` or `<server url>:<tool>/<parameter>`) and `code_mcp_component` (id = the chunk id, as in SAST / malware); an `ubel-agent-skill` report has `agent_skill` (id = the skill's, agent's or command's name, `<client>:<scope>:<kind>:<name>`; its `details` carry `skill` and `integrity`) in place of the server, and its scripts are `code_mcp_component` entries |
+| `type` | string | `dependency`, `application`, `code`, `file`, `url`, `domain`, `ip`, `network_service`, `host`, `container`, `cloud_resource`, `cloud_region`, `cloud_account`, `cloud_provider`, `kubernetes_resource`, `kubernetes_cluster`, `repository`, `repository_file`, `repository_object`, `git_object`, `github_setting`, `api`, `process`, `artifact`, `scan_target` … An MCP report (`scan_family` `mcp`) has exactly three: `remote_mpc_server` (id = the server's URL), `remote_mpc_tool` (id = `<server url>:<tool>` or `<server url>:<tool>/<parameter>`) and `code_mcp_component` (id = the chunk id, as in SAST / malware); an `ubel-agent-skill` report has `agent_skill` (id = the skill's, agent's or command's name, `<client>:<scope>:<kind>:<name>`; its `details` carry `skill` and `integrity`) in place of the server, and its scripts are `code_mcp_component` entries |
 | `status` | string | the module's own word, unchanged (`vulnerable`, `misconfigured`, `non_compliant`, `running`, `open` …) |
 | `state` | string | the same words for every family: `affected` · `infected` · `clean` · `partial` · `not_assessed` · `filtered` · `present` (meanings: `counts.js INVENTORY_NORMAL_STATES`) |
 | `violate_policy` | bool \| null | true when a finding about it violates the gate (or the engine says so); false when assessed and nothing violates; null when not evaluated |
@@ -124,12 +124,29 @@ These are kept as each module writes them, and their shape differs per family. S
 
 * `diffs`: `diffs.canonical` is the comparison (below); any other key is an empty leftover of a module's former own comparison, not used.
 * `compliance_summary`, `executive_summary`.
-* `stats.source`, and the optional `stats` blocks: `coverage`, `compliance_posture` (vm / k8s / ad / eid / runtime), `runtime_summary`,
+* `stats.source`, and the optional `stats` blocks: `coverage`, `compliance_posture` (vm / k8s / repo / ad / eid / runtime), `runtime_summary`,
   `findings_summary` (SCA), `notes` (app scans). `stats.findings` and `stats.inventory` are uniform.
-* `policy` keys after `gate` / `decision` / `flags`: `profile` and `checks` (vm / k8s / ad / eid / runtime), `engine` (SAST), `targets` and
+* `policy` keys after `gate` / `decision` / `flags`: `profile` and `checks` (vm / k8s / repo / ad / eid / runtime), `engine` (SAST), `targets` and
   `allow_private` (EASM), `limits` and `analysis` (app scans). `flags` is always an object, but its keys are the run's own options.
 * The values of `scan_info.scan_type` / `scan_scope`, inventory `status`, and finding `rule_id`: they are the module's own words.
   Use `scan_family`, inventory `state`, and finding `type` instead.
+
+## Repository scanner (ubel-repo): one finding per place
+
+`scan_family` `posture`, `scan_type` `repo`, `asset_type` `codebase` (the project folder's asset, shared with its SCA / SAST reports). The audited
+`repository` is the subject (id = `<owner>/<repo>` from the remote, else the folder name). A finding's `details.resource` names the place; the
+inventory component it belongs to is the file or object, so several findings on one workflow share one component:
+
+| `details.resource` | `affected_component_id` | `affected_component_type` |
+|---|---|---|
+| `.github/workflows/ci.yml:42` (a workflow line, a tracked file) | `.github/workflows/ci.yml` | `repository_file` |
+| `git:remote.origin.url` · `git:config:http.sslVerify` · `git:history:<sha>:<file>:<line>` · `git:commit-signing` | the same string | `git_object` |
+| `github:<owner/repo>:branch/main` · `…:actions-token-defaults` · `…:environment/<name>` · `…:deploy-key/<id>` | the same string | `github_setting` |
+| `repository:SECURITY.md` · `repository:CODEOWNERS` (a file that is missing) | the same string | `repository_object` |
+
+`finding_id` is derived from the check id and the full resource (line included). Findings are `misconfig`, except secrets found in history
+(`secret`). GitHub-side checks without `--github-token` are *not applicable* checks, not findings; a check that could not be evaluated is an
+observation like in the other posture scanners. Secrets are always shown masked.
 
 ## Identity scanners (ubel-ad, ubel-eid): one finding per object
 
