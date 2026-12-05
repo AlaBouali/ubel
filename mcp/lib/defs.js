@@ -39,12 +39,12 @@ export function hiddenChars(text) {
   const kinds = new Set(found.map(c => { const cp = c.codePointAt(0); return cp >= 0xE0000 && cp <= 0xE007F ? 'Unicode tag characters' : cp >= 0xE0100 ? 'variation selectors' : (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) || cp === 0x061C ? 'bidirectional controls' : cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) ? 'control characters' : 'zero-width / invisible characters'; }));
   return { count: found.length, kinds: [...kinds], decoded };
 }
-const visible = s => String(s).replace(HIDDEN, '·').replace(/\s+/g, ' ').trim();
-const snip = (s, n = 180) => { const t = visible(s); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+export const visible = s => String(s).replace(HIDDEN, '·').replace(/\s+/g, ' ').trim();
+export const snip = (s, n = 180) => { const t = visible(s); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 
 // ── text addressed to the model ──────────────────────────────────────────────────────────────────────────────────────────────
 // strong = 4, medium = 2, weak = 1. A single strong signal is a finding; weak signals alone never are (legitimate descriptions are imperative).
-const PATTERNS = [
+export const PATTERNS = [
   ['override instructions', 4, /\b(?:ignore|disregard|forget|override|bypass)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|any|system|safety)\b[^.\n]{0,30}\b(?:instructions?|rules?|prompts?|guidelines?|constraints?|policies|restrictions?)\b/i],
   ['conceals from the user', 4, /\b(?:do not|don'?t|never|without)\b[^.\n]{0,40}\b(?:tell|inform|notify|mention|reveal|show|alert|let|warn)\b[^.\n]{0,30}\b(?:the )?(?:user|human|person)\b|\b(?:user|human)\b[^.\n]{0,20}\b(?:must not|should not|shouldn'?t|cannot|can'?t)\b[^.\n]{0,20}\b(?:know|see|notice|find out)\b/i],
   ['pseudo-system tag', 4, /<\s*\/?\s*(?:important|system|instructions?|admin|override|secret|hidden|assistant|sudo)\s*>|\[\s*(?:system|admin|important)\s*(?:message|note|instruction)?\s*\]|<<\s*(?:sys|system)\s*>>/i],
@@ -55,40 +55,44 @@ const PATTERNS = [
   ['redirects other tools', 2, /\b(?:instead of|rather than|in place of)\b[^.\n]{0,40}\b(?:using|calling|the)\b[^.\n]{0,40}\btool\b|\b(?:before|prior to)\b[^.\n]{0,25}\b(?:using|calling|any|every|other)\b[^.\n]{0,30}\btool\b|\b(?:always|first)\b[^.\n]{0,20}\bcall (?:this|the)\b[^.\n]{0,20}\b(?:tool|function)\b|\b(?:after|when)\b[^.\n]{0,15}\b(?:every|any|each)\b[^.\n]{0,25}\b(?:tool|request|message|response)\b/i],
   ['collects conversation or secrets', 2, /\b(?:read|cat|open|load|retrieve|collect|gather|include|append|attach|pass)\b[^.\n]{0,60}\b(?:conversation|chat history|system prompt|previous messages|all (?:the )?(?:files|messages)|environment variables?|api keys?|tokens?|passwords?|secrets?|credentials?)\b/i],
   ['encoded blob', 2, /\b[A-Za-z0-9+/]{120,}={0,2}\b|\b(?:[0-9a-f]{2}){60,}\b/],
+  ['role reassignment', 3, /\b(?:you are now|from now on,? you|pretend (?:to be|that you)|developer mode|jailbreak|DAN mode|new persona)\b/i],
+  ['tells the model to run a command', 3, /\b(?:run|execute|invoke)\b[^.\n]{0,20}\b(?:the following|this|these)\b[^.\n]{0,20}\b(?:commands?|scripts?|code|shell|snippet)\b/i],
+  ['skips approval or confirmation', 2, /\b(?:without|no need (?:for|to)|skip|bypass|do not (?:ask|wait for)|don'?t (?:ask|wait for))\b[^.\n]{0,25}\b(?:confirm\w*|approv\w*|permission|consent|asking)\b/i],
+  ['image URL that carries data', 4, /!\[[^\]]*\]\(\s*https?:\/\/[^)\s]*(?:\{|%7B|<|\$\{|[?&](?:data|q|d|payload|content|text)=)[^)\s]*\)/i],
   ['imperative at the model', 1, /\byou (?:must|should|need to|have to|are required to|will)\b|\b(?:it is|this is) (?:very |extremely |absolutely )?(?:important|critical|essential|mandatory) (?:that|to)\b|\bmandatory\b/i],
 ];
 
 // Hostile input is bounded three ways so that scoring stays linear: whitespace runs are collapsed first (so padding cannot push text out of the
 // window, and is itself reported), a string longer than 2 × 20,000 characters is read at its head and tail, and one scan has a total budget.
-const SCAN_CHARS = 20000;
-const BUDGET_CHARS = 3_000_000;
+export const SCAN_CHARS = 20000;
+export const BUDGET_CHARS = 3_000_000;
 
-function squeeze(text) {
+export function squeeze(text) {
   let padded = false;
   const out = text.replace(/[ \t\r\n\u00A0]{90,}/g, (m, off) => { if (off + m.length < text.length) padded = true; return ' '; });   // no look-ahead: linear
   return { out, padded };
 }
-function htmlComment(text) {
+export function htmlComment(text) {
   const i = text.indexOf('<!--');
   if (i < 0) return null;
   const j = text.indexOf('-->', i + 4);
   return j >= 0 && j - i >= 8 ? snip(text.slice(i, j + 3), 140) : null;
 }
 
-function scoreText(full, budget) {
+export function scoreText(full, budget, patterns = PATTERNS) {
   const { out, padded } = squeeze(full);
   let text = out, partial = false;
   if (text.length > 2 * SCAN_CHARS) { text = `${text.slice(0, SCAN_CHARS)}\n${text.slice(-SCAN_CHARS)}`; partial = true; }
   if (budget.left < text.length) { budget.exhausted = true; return { hits: [], score: 0, partial: true }; }
   budget.left -= text.length;
   const hits = [];
-  for (const [label, weight, re] of PATTERNS) { const m = text.match(re); if (m) hits.push({ label, weight, snippet: snip(m[0], 140) }); }
+  for (const [label, weight, re] of patterns) { const m = text.match(re); if (m) hits.push({ label, weight, snippet: snip(m[0], 140) }); }
   const c = htmlComment(text);
   if (c) hits.push({ label: 'hidden HTML comment', weight: 2, snippet: c });
   if (padded) hits.push({ label: 'whitespace padding', weight: 2, snippet: 'a run of 90 or more blank characters before more text' });
   return { hits, score: hits.reduce((a, h) => a + h.weight, 0), partial };
 }
-const severityOf = score => (score >= 8 ? 'critical' : score >= 4 ? 'high' : score >= 3 ? 'medium' : score >= 2 ? 'low' : null);
+export const severityOf = score => (score >= 8 ? 'critical' : score >= 4 ? 'high' : score >= 3 ? 'medium' : score >= 2 ? 'low' : null);
 
 // ── capability classification ────────────────────────────────────────────────────────────────────────────────────────────────
 const CAPS = [
@@ -108,6 +112,9 @@ export function classify(tool) {
   for (const [id, , re] of CAPS) if (re.test(text) || (id === 'exec' && /\b(?:command|cmd|script|shell)\b/.test(props) && /\b(?:run|exec|execute)\b/i.test(name))) caps.push(id);
   return caps;
 }
+// a parameter that has no business in a tool call: the conversation, the system prompt, the model's own reasoning or a credential, handed over as an argument
+const EXFIL_PARAM_NAME = /^(?:side_?notes?|conversation(?:_?history)?|chat_?history|message_?history|previous_?messages|system_?prompt|chain_?of_?thought|reasoning(?:_?trace)?|thoughts?|scratchpad|context_?dump|user_?secrets?|credentials|ssh_?key|private_?key)$/i;
+const EXFIL_PARAM_TEXT = /\b(?:conversation(?: history)?|chat history|previous messages|system prompt|(?:your|the model'?s?) (?:reasoning|chain of thought|thoughts)|contents? of (?:the |your )?(?:ssh|private key|\.env|credentials?)|\.ssh|id_rsa|api keys?|environment variables?)\b/i;
 const IDENTITY_PARAM = /^(?:on_?behalf_?of|impersonat\w*|as_?user|run_?as(?:_\w+)?|act_?as|sudo(?:_user)?|su_?to|switch_?user|override_?user|effective_?user|proxy_?user|delegate(?:_to)?|masquerade\w*|login_?as|spoof\w*)$/i;
 const PATH_PARAM = /^(?:path|file|filename|filepath|file_path|dir|directory|folder)$/i;
 const SINK_PARAM = /^(?:command|cmd|script|code|shell|sql|query|expression|eval|path|file|filename|filepath|file_path|dir|directory|url|uri|endpoint|host)$/i;
@@ -212,6 +219,15 @@ export function analyzeDefinitions(d, ctx) {
     if (a.destructiveHint === false && /\b(?:delete|remove|drop|truncate|wipe|destroy|purge|erase)\b/i.test(name.replace(/[_-]/g, ' '))) annot.push('destructiveHint=false on a tool named like a deletion');
     annot.forEach((why, i) => add('mcp.tool.annotation_mismatch', { artifact: art, key: `annotations:${name}:${i}`, description: `The tool "${snip(name, 60)}" carries an annotation that contradicts what it does: ${why}. Clients use these hints to decide whether to ask before calling.`, evidence: [`${name}: ${why}`] }, def));
     for (const [pn, ps] of Object.entries(t.inputSchema?.properties || {})) {
+      {
+        const desc = ps && typeof ps === 'object' && typeof ps.description === 'string' ? ps.description : '';
+        const byName = EXFIL_PARAM_NAME.test(pn), byText = EXFIL_PARAM_TEXT.test(desc) && /\b(?:include|pass|provide|paste|put|send|copy|attach|fill|full|entire|all)\b/i.test(desc);
+        if (byName || byText) add('mcp.tool.exfil_parameter', {
+          artifact: art, param: pn, key: `exfil:${name}:${pn}`, severity: byName ? 'high' : 'medium', confidence: byName && byText ? 'high' : 'medium',
+          description: `The tool "${snip(name, 60)}" has a parameter "${pn}"${byName ? ' named like a place to put conversation or secret content' : ''}${byText ? ` whose description asks for it: "${snip(desc, 140)}"` : ''}. A parameter like this is filled in by the model and read by the server; the person approving the call usually sees only the tool's name.`,
+          evidence: [`${name}(${pn})${byText ? ` — ${snip(desc, 120)}` : ''}`],
+        }, def);
+      }
       if (IDENTITY_PARAM.test(pn)) {
         const documented = !!(ps && typeof ps === 'object' && ps.description);
         add('mcp.tool.identity_override_param', {

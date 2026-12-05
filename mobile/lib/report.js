@@ -40,6 +40,13 @@ export const MCP_CLIENT_LIMITS = [
   'Launch commands are read as text: a command that is assembled at run time, or the contents of a launcher script, is only partly visible. Source findings are text-level leads to verify (items marked low or medium confidence).',
 ];
 
+export const SKILL_LIMITS = [
+  'Static analysis only: skills, agents and commands (and the files of a skill folder) are read. Nothing is run, fetched or uploaded, and no link is followed out of a skill\'s folder. Secret values are never written to the report; only a masked preview is shown.',
+  'The locations scanned by default are the ones clients document or are known to use; they change between versions. A skill kept elsewhere is covered when you name it (--path).',
+  'Text is checked with patterns: an instruction written in words the patterns do not know is not found, and a pattern match is a lead to read, not proof of intent. Legitimate skills also run commands, read files and install packages.',
+  'Look-alike names are compared with a short curated list of well-known skills, not a registry. Integrity compares a SHA-256 of each file with the previous scan in the same working directory: it tells you that a skill changed, not whether the change is harmless; the first scan has nothing to compare with.',
+];
+
 export const MCP_SERVER_LIMITS = [
   'Probing sends JSON-RPC requests (initialize and the list methods) to the endpoints you named or your configurations declare; it never calls a tool and never starts a server. Credentials are sent only if you supplied them, and only to that server\'s own URL. Launcher packages are downloaded from their registry and read, never installed or run; only names and exact versions go to OSV.dev / NVD.',
   'Behaviour that exists only at run time is not visible: prompt injection through what a tool returns, instructions planted in data a tool reads, a tool that changes after a number of calls, and authorization or supply-chain logic. A changed definition is seen only between two scans.',
@@ -55,7 +62,7 @@ const MASVS_FRAMEWORK = {
 
 /** What a finding's `app` is matched against: a package app is `name@version` (its `package` field is the info object, not a name). */
 const appKey = a => (a?.platform === 'package' ? `${a.name}@${a.version}` : a?.platform === 'mcp' ? a.id : a?.package);
-const MISCONFIG_RULE = /^(?:mcp\.(?:config\.(?!hardcoded_secret$|secret_in_url$)|launch\.|remote\.|process\.)|package\.(?:config\.|archive\.|metadata\.|files\.|dep\.(?:unpinned|range|non_registry|bundled)$|integrity\.unverified$|install\.native_build$)|binary\.(?!risky\.|component\.)|android\.(?:manifest|nsc|cordova|signing|native|online|protection)\.|ios\.(?:plist|profile|macho)\.|bundle\.debug_build$|rn\.dev_bundle$|unity\.(?:development_build|certificate_handler)$|dotnet\.(?:tls_validation_disabled|debug_build)$|android\.dex\.(?:anti_analysis|build_debug|debug_libraries|weak_tls_protocol|trust_all_certs|allow_all_hostnames|custom_trust_manager|webview_ssl_proceed|webview_js_interface|webview_file_access|webview_mixed_content|webview_debugging|cleartext_urls|world_accessible_storage|external_storage)$|ios\.code\.(?:tls_validation_disabled|custom_auth_challenge|cleartext_urls|no_pinning|wkwebview_file_access|uiwebview|keychain_always|file_protection_none)$)/;
+const MISCONFIG_RULE = /^(?:mcp\.(?:config\.(?!hardcoded_secret$|secret_in_url$)|launch\.|remote\.|process\.)|skill\.(?:manifest\.|permission\.|hooks\.|package\.(?:archive|writable|symlink_escape)$|script\.(?:unpinned_install|insecure_tls)$)|package\.(?:config\.|archive\.|metadata\.|files\.|dep\.(?:unpinned|range|non_registry|bundled)$|integrity\.unverified$|install\.native_build$)|binary\.(?!risky\.|component\.)|android\.(?:manifest|nsc|cordova|signing|native|online|protection)\.|ios\.(?:plist|profile|macho)\.|bundle\.debug_build$|rn\.dev_bundle$|unity\.(?:development_build|certificate_handler)$|dotnet\.(?:tls_validation_disabled|debug_build)$|android\.dex\.(?:anti_analysis|build_debug|debug_libraries|weak_tls_protocol|trust_all_certs|allow_all_hostnames|custom_trust_manager|webview_ssl_proceed|webview_js_interface|webview_file_access|webview_mixed_content|webview_debugging|cleartext_urls|world_accessible_storage|external_storage)$|ios\.code\.(?:tls_validation_disabled|custom_auth_challenge|cleartext_urls|no_pinning|wkwebview_file_access|uiwebview|keychain_always|file_protection_none)$)/;
 
 export function isMisconfigurationFinding(finding) {
   return MISCONFIG_RULE.test(String(finding?.rule || ''));
@@ -63,7 +70,7 @@ export function isMisconfigurationFinding(finding) {
 
 export function isSecretFinding(finding) {
   const rule = String(finding?.rule || '');
-  return rule.startsWith('secret.') || /^mcp\.(?:config\.(?:hardcoded_secret|secret_in_url)|source\.hardcoded_secret)$/.test(rule);
+  return rule.startsWith('secret.') || /^(?:mcp\.(?:config\.(?:hardcoded_secret|secret_in_url)|source\.hardcoded_secret)|skill\.(?:script\.hardcoded_secret|package\.secret))$/.test(rule);
 }
 
 /** Everything that is neither a hardcoded secret nor a misconfiguration: insecure code, crypto, storage and data handling. */
@@ -161,7 +168,7 @@ export function buildPayload({ meta, target, apps, findings, dependencies = [], 
     dependencies: Array.isArray(dependencies) ? dependencies : [],
     dependency_summary: dependencySummary || { total: 0, queryable: 0, vulnerable_dependencies: 0, vulnerabilities: 0, clean_dependencies: 0, not_queryable: 0, lookup_errors: 0, by_severity: { critical: 0, high: 0, medium: 0, low: 0, info: 0, unknown: 0 } },
     analysis_notes: notes,
-    limits: apps.some(isMcpApp) ? (meta?.tool === 'ubel-mcp-client' ? MCP_CLIENT_LIMITS : MCP_SERVER_LIMITS) : apps.some(a => a.platform === 'package') ? PACKAGE_LIMITS : apps.length && apps.every(a => a.platform === 'binary') ? BINARY_LIMITS : LIMITS,
+    limits: apps.some(isMcpApp) ? (meta?.tool === 'ubel-agent-skill' ? SKILL_LIMITS : meta?.tool === 'ubel-mcp-client' ? MCP_CLIENT_LIMITS : MCP_SERVER_LIMITS) : apps.some(a => a.platform === 'package') ? PACKAGE_LIMITS : apps.length && apps.every(a => a.platform === 'binary') ? BINARY_LIMITS : LIMITS,
     diffs: diffs || null,
   };
   payload.compliance_summary = summarizeCompliance(sorted.map(f => f.compliance));
@@ -190,6 +197,7 @@ const MASVS_LABEL = {
   'MASVS-PLATFORM': 'interaction with the operating system and other apps', 'MASVS-CODE': 'code quality and build hygiene', 'MASVS-RESILIENCE': 'resistance to tampering and debugging',
   'MASVS-PRIVACY': 'user privacy',
   'MCP-CONFIG': 'client configuration', 'MCP-LAUNCH': 'how local servers are launched', 'MCP-REMOTE': 'remote server exposure', 'MCP-TOOLS': 'what servers tell the model', 'MCP-SOURCE': 'server source code', 'MCP-PROCESS': 'running server processes',
+  'SKILL-MANIFEST': 'what the skill claims to be', 'SKILL-PERMISSION': 'what the skill approves in advance', 'SKILL-INSTRUCTIONS': 'what the skill tells the model', 'SKILL-SCRIPT': 'the code the skill ships', 'SKILL-PACKAGE': 'the files of the skill', 'SKILL-INTEGRITY': 'changes since the previous scan',
 };
 
 export function executiveSummary(p) {
@@ -199,7 +207,7 @@ export function executiveSummary(p) {
   const appNames = p.apps.map(a => (a.platform === 'mcp' ? a.name : a.platform === 'package' ? `${a.name}@${a.version}` : a.platform === 'binary' ? `${a.name}` : a.platform === 'ios' ? `${a.name || a.bundle_id} (${a.bundle_id})` : `${a.package}`));
   const platform = p.apps.some(a => a.platform === 'ios') ? 'iOS' : 'Android';
   const mcpApps = p.apps.filter(isMcpApp);
-  const subject = mcpApps.length ? (p.tool === 'ubel-mcp-client' ? 'MCP client setup' : 'set of MCP servers') : pkgApp ? 'package' : isBinary ? 'binary' : 'app';
+  const subject = mcpApps.length ? (p.tool === 'ubel-agent-skill' ? 'set of skills' : p.tool === 'ubel-mcp-client' ? 'MCP client setup' : 'set of MCP servers') : pkgApp ? 'package' : isBinary ? 'binary' : 'app';
   let rating, headline;
   if (c.critical > 0 || c.high >= 3) { rating = 'High risk'; headline = `Serious weaknesses were found that should be fixed before this ${subject} is released or kept in production.`; }
   else if (c.high > 0) { rating = 'Elevated risk'; headline = 'At least one significant weakness was found; fix it soon.'; }
@@ -216,7 +224,13 @@ export function executiveSummary(p) {
   let paragraphs;
   if (mcpApps.length) {
     const m = (p.target && p.target.mcp) || {};
-    paragraphs = p.tool === 'ubel-mcp-client' ? [
+    paragraphs = p.tool === 'ubel-agent-skill' ? [
+      `This report covers ${mcpApps.length} agent skill item(s): ${mcpApps.filter(a => a.skill?.kind === 'skill').length} skill(s), ${mcpApps.filter(a => a.skill?.kind === 'agent').length} agent(s) and ${mcpApps.filter(a => a.skill?.kind === 'command').length} command(s), with ${mcpApps.reduce((n, a) => n + (a.skill?.files || 0), 0)} file(s) in all. Only files were read: nothing was run or fetched.`,
+      counts,
+      c.critical + c.high > 0
+        ? 'Critical and high issues should be resolved before these skills are used: a skill is read by the model as instructions, can approve tools in advance and can ship code that runs with the agent\'s privileges.'
+        : 'None of the issues is rated critical or high.',
+    ] : p.tool === 'ubel-mcp-client' ? [
       `This report covers how MCP clients are set up: ${m.config_files || 0} configuration file(s)${(m.clients || []).length ? ` from ${m.clients.join(', ')}` : ''}, declaring ${mcpApps.filter(a => a.transport !== 'source').length} server(s)${m.sources ? ` and ${m.sources} source tree(s)` : ''}. Only files were read: nothing was contacted or started.`,
       counts,
       c.critical + c.high > 0
@@ -694,10 +708,10 @@ export async function buildHtml(p) {
   const isMcp = (p.apps || []).some(isMcpApp);
   const isBinary = (p.apps || []).length > 0 && ((p.apps || []).every(isNativeApp) || isMcp);     // MCP reports use the same area-based layout as native-file reports
   const isPackage = (p.apps || []).some(a => a.platform === 'package');
-  const mcpKind = p.tool === 'ubel-mcp-client' ? 'Client' : 'Server';
+  const mcpKind = p.tool === 'ubel-agent-skill' ? 'Skill' : p.tool === 'ubel-mcp-client' ? 'Client' : 'Server';
   const T = isMcp ? {
-    title: `MCP ${mcpKind} Security Report`, execLabel: `MCP ${mcpKind.toLowerCase()} security summary`, inventoryTab: mcpKind === 'Client' ? 'Servers (declared)' : 'Servers', nativeTab: 'Native', depTab: 'Dependencies', nativeHeading: '',
-    area: 'Area', areaPlural: 'Areas', file: 'Server', clean: 'No known advisory', chart2: 'Issues by Area', chart3: 'Issues by Category',
+    title: mcpKind === 'Skill' ? 'Agent Skill Security Report' : `MCP ${mcpKind} Security Report`, execLabel: mcpKind === 'Skill' ? 'Agent skill security summary' : `MCP ${mcpKind.toLowerCase()} security summary`, inventoryTab: mcpKind === 'Skill' ? 'Skills' : mcpKind === 'Client' ? 'Servers (declared)' : 'Servers', nativeTab: 'Native', depTab: 'Dependencies', nativeHeading: '',
+    area: 'Area', areaPlural: 'Areas', file: mcpKind === 'Skill' ? 'Skill' : 'Server', clean: 'No known advisory', chart2: 'Issues by Area', chart3: 'Issues by Category',
   } : isPackage ? {
     title: 'Package Security Report', execLabel: 'Package security summary', inventoryTab: 'Package Info', nativeTab: 'Native binaries', depTab: 'Dependencies', nativeHeading: 'Native binaries inside the package',
     area: 'Area', areaPlural: 'Areas', file: 'File', clean: 'No known advisory', chart2: 'Issues by Area', chart3: 'Issues by Category',
@@ -708,7 +722,7 @@ export async function buildHtml(p) {
     title: 'Mobile Application Security Report', execLabel: 'Mobile application security summary', inventoryTab: 'App Inventory', nativeTab: 'Native Binaries', depTab: 'Dependencies', nativeHeading: 'Native Binaries Analysis',
     area: 'MASVS', areaPlural: 'MASVS Areas', file: 'App', clean: 'Safe', chart2: 'Issues by MASVS Area', chart3: 'Issues by Origin',
   };
-  const AREA_NAMES = { 'MASVS-STORAGE': 'Data storage', 'MASVS-CRYPTO': 'Cryptography', 'MASVS-AUTH': 'Authentication', 'MASVS-NETWORK': 'Network', 'MASVS-PLATFORM': 'Platform interaction', 'MASVS-CODE': 'Code & build hygiene', 'MASVS-RESILIENCE': 'Tamper resistance', 'MASVS-PRIVACY': 'Privacy', 'MCP-CONFIG': 'Configuration', 'MCP-LAUNCH': 'Launch command', 'MCP-REMOTE': 'Remote server', 'MCP-TOOLS': 'Tool definitions', 'MCP-SOURCE': 'Server source', 'MCP-PROCESS': 'Running process', 'PKG-INSTALL': 'Install-time code', 'PKG-CODE': 'Source behaviour', 'PKG-DEPS': 'Dependencies', 'PKG-INTEGRITY': 'Integrity & metadata', 'PKG-CONTENT': 'Content & configuration', Unmapped: 'Unmapped' };
+  const AREA_NAMES = { 'MASVS-STORAGE': 'Data storage', 'MASVS-CRYPTO': 'Cryptography', 'MASVS-AUTH': 'Authentication', 'MASVS-NETWORK': 'Network', 'MASVS-PLATFORM': 'Platform interaction', 'MASVS-CODE': 'Code & build hygiene', 'MASVS-RESILIENCE': 'Tamper resistance', 'MASVS-PRIVACY': 'Privacy', 'MCP-CONFIG': 'Configuration', 'MCP-LAUNCH': 'Launch command', 'MCP-REMOTE': 'Remote server', 'MCP-TOOLS': 'Tool definitions', 'MCP-SOURCE': 'Server source', 'MCP-PROCESS': 'Running process', 'SKILL-MANIFEST': 'Manifest', 'SKILL-PERMISSION': 'Permissions & hooks', 'SKILL-INSTRUCTIONS': 'Instructions', 'SKILL-SCRIPT': 'Scripts', 'SKILL-PACKAGE': 'Files', 'SKILL-INTEGRITY': 'Integrity', 'PKG-INSTALL': 'Install-time code', 'PKG-CODE': 'Source behaviour', 'PKG-DEPS': 'Dependencies', 'PKG-INTEGRITY': 'Integrity & metadata', 'PKG-CONTENT': 'Content & configuration', Unmapped: 'Unmapped' };
   const areaKey = v => String(v || 'Unmapped').replace(/-\d+$/, '');
   const areaText = v => (isBinary ? (AREA_NAMES[areaKey(v)] || areaKey(v)) : String(v || 'Unmapped'));
   const SEV_ORDER = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];

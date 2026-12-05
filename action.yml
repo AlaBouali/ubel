@@ -2,7 +2,7 @@ name: 'UBEL Security Scan and dependencies firewall'
 description: 'Supply-chain, secrets, SAST, cloud misconfiguration, VM hardening, Kubernetes, mobile app, native binary, dependency-release and MCP server / client scanning via UBEL'
 inputs:
   command:
-    description: 'Which UBEL bin to run: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, ad, eid, mobile, binary, package, mcp-client, mcp-server, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom'
+    description: 'Which UBEL bin to run: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, ad, eid, mobile, binary, package, mcp-client, mcp-server, agent-skill, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom'
     required: true
   version:
     description: 'Pinned @arcane-spark/ubel-node version'
@@ -218,6 +218,14 @@ runs:
     # hosts. Like `url` and `package`, `mcp-server` acts on caller-influenced targets: never build
     # `args` from anything less trusted than the workflow's own hardcoded config (a PR title, an
     # issue body, another job's output).
+    # `agent-skill` (`ubel-agent-skill`) is a STATIC, OFFLINE scan of Agent Skills (a folder with a
+    # SKILL.md), subagent definitions and custom commands: the checked-out project's `.claude/`,
+    # `.agents/`, `.codex/`, `.github/skills` and `.gemini/` folders, plus the user-level folders of the
+    # runner. Name a folder or file with `--path <dir>` (the default locations are then not read), e.g.
+    # `args: --path skills --fail-on high`. It reads files only: nothing is run, fetched or started, and
+    # no link is followed out of a skill's folder. A skill that changed since the previous scan in the
+    # same working directory is reported (keep `.ubel/reports` between runs to use that).
+    #
     # Both exit codes follow `mobile` / `binary` / `package`: 2 = the gate tripped (or bad
     # arguments), 3 = nothing tripped it but part of the analysis could not be done (an unparseable
     # config, an unreachable `--url` target, a failed registry or advisory lookup), which fails the
@@ -231,10 +239,10 @@ runs:
         UBEL_ACTION_ARGS:    ${{ inputs.args }}
       run: |
         case "$UBEL_ACTION_COMMAND" in
-          sast|mal|chunk|cicd|agent|platform|secrets|license|cloud|vm|k8s|ad|eid|mobile|binary|package|mcp-client|mcp-server|url|domain|host|easm|npm|pnpm|bun|yarn|docker|pip|pipx|uv|conda|poetry|cargo|bundle|go|dotnet|dart|flutter|swift|composer|apt|dnf|yum|resbom|sbom)
+          sast|mal|chunk|cicd|agent|platform|secrets|license|cloud|vm|k8s|ad|eid|mobile|binary|package|mcp-client|mcp-server|agent-skill|url|domain|host|easm|npm|pnpm|bun|yarn|docker|pip|pipx|uv|conda|poetry|cargo|bundle|go|dotnet|dart|flutter|swift|composer|apt|dnf|yum|resbom|sbom)
             ;;
           *)
-            echo "::error::Unknown command '$UBEL_ACTION_COMMAND' — must be one of: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, ad, eid, mobile, binary, package, mcp-client, mcp-server, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom"
+            echo "::error::Unknown command '$UBEL_ACTION_COMMAND' — must be one of: sast, mal, chunk, cicd, agent, platform, secrets, license, cloud, vm, k8s, ad, eid, mobile, binary, package, mcp-client, mcp-server, agent-skill, url, domain, host, easm, npm, pnpm, bun, yarn, docker, pip, pipx, uv, conda, poetry, cargo, bundle, go, dotnet, dart, flutter, swift, composer, apt, dnf, yum, resbom, sbom"
             exit 1
             ;;
         esac

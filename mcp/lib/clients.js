@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseJsonc } from './jsonc.js';
 import { parseToml } from '../../package/lib/toml.js';
+import { inspectSettings } from './settings_checks.js';
 
 const MAX_CONFIG_BYTES = 5 * 1024 * 1024;
 
@@ -133,7 +134,7 @@ export function readClientConfigs(sources) {
     if (!isObj(data)) continue;
     const fileInfo = { client: src.client, file: src.file, scope: src.scope, mode: process.platform === 'win32' ? null : st.mode & 0o777, uid: st.uid ?? null, servers: 0 };
     if (src.settings) {
-      if (data.enableAllProjectMcpServers === true) flags.push({ id: 'trust_project_servers', client: src.client, file: src.file, scope: src.scope });
+      flags.push(...inspectSettings(data, src));
       files.push(fileInfo);
       continue;
     }

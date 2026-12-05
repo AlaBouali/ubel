@@ -10,6 +10,7 @@ import { scanText } from '../../sca/secrets.js';
 import { mask } from '../../mobile/lib/findings.js';
 import { TYPES } from '../../canonical/types.js';
 import { isLoopbackHost } from './net.js';
+import { checkLaunchExtra } from './launch_extra.js';
 
 const SECRET_NAME = /(?:token|secret|passw(?:or)?d|passwd|pwd|api[_-]?key|apikey|auth|bearer|credential|private[_-]?key|access[_-]?key|session|cookie|signature)/i;
 const NOT_SECRET_NAME = /(?:^|[_-])(?:url|uri|host|hostname|path|file|dir|endpoint|region|user(?:name)?|id|type|mode|method|scheme|version|enabled|name|port|timeout)$/i;
@@ -178,6 +179,8 @@ export function checkServerConfig(server, launch, ctx) {
         });
       }
     }
+
+    checkLaunchExtra({ add, where, server, launch });
 
     // ── container ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
     const img = launch.image;

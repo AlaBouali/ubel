@@ -1,4 +1,4 @@
-/* canonical/client/mcp.js — ubel-mcp-client, ubel-mcp-server.
+/* canonical/client/mcp.js — ubel-mcp-client, ubel-mcp-server, ubel-agent-skill (a skill, agent or command is an `agent_skill` entry where a server is a `remote_mpc_server`).
  * MCP is not an app scan, so none of the mobile app modals apply: its inventory has exactly three kinds of component, and every finding sits on one of them:
  *   remote_mpc_server   a server (id = its URL), with every configuration / launch / endpoint / process finding about it
  *   remote_mpc_tool     what a live server offers the model (id = "<url>:<tool>" or "<url>:<tool>/<parameter>"; resources, prompts and instructions too)
@@ -8,7 +8,7 @@
  * Requires the CANON constant (the canonical report) and shell.js (cn* helpers). */
 
 // ── data: indexes over the canonical report ──
-const MCP_SERVER = 'remote_mpc_server', MCP_TOOL = 'remote_mpc_tool', MCP_CODE = 'code_mcp_component';
+const MCP_SERVER = 'remote_mpc_server', MCP_TOOL = 'remote_mpc_tool', MCP_CODE = 'code_mcp_component', MCP_SKILL = 'agent_skill';
 const invIndex = new Map(), childrenOf = new Map(), findingsOn = new Map(), obsOn = new Map();
 CANON.inventory.forEach(function (c, i) {
   invIndex.set(c.component_id, i);
@@ -144,7 +144,7 @@ function openMobileComplianceDiffModal(fwIdx, list) {
 
 // ── glue: canonical entry → modal ──
 const SEV_COLOR = { critical: '#ef4444', high: '#f87171', medium: '#fb923c', low: '#60a5fa', info: '#a3a3a3' };
-const KIND_LABEL = { remote_mpc_server: 'MCP server', remote_mpc_tool: 'MCP tool', code_mcp_component: 'Code component' };
+const KIND_LABEL = { remote_mpc_server: 'MCP server', agent_skill: 'Agent skill', remote_mpc_tool: 'MCP tool', code_mcp_component: 'Code component' };
 
 function mcSec(title, inner) { return '<div><h4 class="text-xs font-semibold uppercase tracking-widest text-neutral-400 mb-3">' + escH(title) + '</h4>' + inner + '</div>'; }
 function mcPara(t) { return '<p class="text-sm text-neutral-300 leading-relaxed whitespace-pre-line">' + escH(t) + '</p>'; }
@@ -189,13 +189,13 @@ function openMcpFinding(i) {
   const comp = CANON.inventory[invIndex.get(f.affected_component_id)] || {};
   // the server the finding is about: the one the component is, the one a tool is under, or the one whose record (details.app) the finding came from
   const parentOf = comp.parent_component_id != null ? CANON.inventory[invIndex.get(comp.parent_component_id)] : null;
-  const app = comp.type === MCP_SERVER ? comp
+  const app = comp.type === MCP_SERVER || comp.type === MCP_SKILL ? comp
     : comp.type === MCP_TOOL ? (parentOf && parentOf.type === MCP_TOOL && parentOf.parent_component_id != null ? CANON.inventory[invIndex.get(parentOf.parent_component_id)] : parentOf)
-    : (d.app != null ? CANON.inventory.find(function (c) { return c.type === MCP_SERVER && (c.details || {}).id === d.app; }) : null);
+    : (d.app != null ? CANON.inventory.find(function (c) { return (c.type === MCP_SERVER || c.type === MCP_SKILL) && (c.details || {}).id === d.app; }) : null);
   const ev = Array.isArray(d.evidence) ? d.evidence : [];
   const fw = d.compliance && d.compliance.frameworks ? d.compliance.frameworks : [];
   const where = [
-    ['Server', app ? mcInvLink(app.component_id) : null],
+    [app && app.type === MCP_SKILL ? 'Skill' : 'Server', app ? mcInvLink(app.component_id) : null],
     ['Component', mcInvLink(f.affected_component_id, f.affected_component_name)],
     d.file ? ['File', escH(d.file)] : null,
     d.chunk_id && comp.type === MCP_CODE ? ['Chunk', mcInvLink(f.affected_component_id, d.chunk_id)] : null,

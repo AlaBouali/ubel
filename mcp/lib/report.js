@@ -21,7 +21,19 @@ export function loadBaseline(workingDir, tag) {
   const map = new Map();
   try {
     const j = JSON.parse(fs.readFileSync(path.join(workingDir, '.ubel', 'reports', reportFileName('latest', tag, 'json')), 'utf8'));
-    for (const s of j.apps || j.servers || []) if (s.key && Array.isArray(s.definitions?.tools)) map.set(s.key, { tools: s.definitions.tools });
+    for (const s of j.apps || j.servers || []) if (s.key && Array.isArray(s.definitions?.tools)) map.set(s.key, { tools: s.definitions.tools });   // a report in the module's own shape (written by an older release)
+    // The file is the CANONICAL report: a server is a `remote_mpc_server` entry (its record, key included, is in `details`) and what it told the model is
+    // the `remote_mpc_tool` entries under it, each with the hashes of its definition.
+    if (Array.isArray(j.inventory)) {
+      const tools = new Map();
+      for (const c of j.inventory) if (c?.type === 'remote_mpc_tool' && c.details?.kind === 'tool' && c.parent_component_id != null && c.details.name != null) {
+        if (!tools.has(c.parent_component_id)) tools.set(c.parent_component_id, []);
+        tools.get(c.parent_component_id).push({ name: c.details.name, hash: c.details.hash, description_hash: c.details.description_hash, schema_hash: c.details.schema_hash });
+      }
+      for (const c of j.inventory) if (c?.type === 'remote_mpc_server' && c.details?.key && tools.has(c.component_id) && !map.has(c.details.key)) map.set(c.details.key, { tools: tools.get(c.component_id) });
+      // an agent skill: what it was made of (a SHA-256 per file and one over all of them), for ubel-agent-skill's integrity check
+      for (const c of j.inventory) if (c?.type === 'agent_skill' && c.details?.key && typeof c.details.integrity?.hash === 'string' && !map.has(c.details.key)) map.set(c.details.key, { skill: c.details.integrity });
+    }
   } catch { /* first scan, or an unreadable previous report: no baseline */ }
   return map;
 }
@@ -39,15 +51,16 @@ export async function writeReports({ tag, tool, meta, scan, identity, workingDir
   const jsonName = reportFileName('report', tag, 'json');
   const apps = scan.servers.map(s => ({ platform: 'mcp', ...s }));
   const sum = scan.scanned || {};
+  const isSkill = tool === 'ubel-agent-skill';
   const isClient = tool === 'ubel-mcp-client';
   const mcp = {
-    mode: isClient ? 'client' : 'server', clients: [...new Set(scan.servers.map(s => s.client))].sort(), config_files: scan.files.length, sources: scan.servers.filter(s => s.transport === 'source').length,
+    mode: isSkill ? 'skill' : isClient ? 'client' : 'server', clients: [...new Set(scan.servers.map(s => s.client))].sort(), config_files: scan.files.length, skills: isSkill ? scan.servers.length : 0, sources: scan.servers.filter(s => s.transport === 'source').length,
     probed: scan.servers.filter(s => s.remote?.mcp).length, unauthenticated: scan.servers.filter(s => s.remote?.unauthenticated === true).length,
     tools: scan.servers.reduce((n, s) => n + (s.definitions?.tools?.length || 0), 0), packages: sum.packages || 0, processes: sum.processes || 0,
   };
   const target = {
-    file: isClient ? `MCP client configuration (${scan.files.length} file${scan.files.length === 1 ? '' : 's'}, ${apps.length} entr${apps.length === 1 ? 'y' : 'ies'})` : `MCP server scan (${apps.length} target${apps.length === 1 ? '' : 's'})`,
-    kind: isClient ? 'mcp-client' : 'mcp-server', size_bytes: 0, sha256: null, identity, mcp, config_files: scan.files,
+    file: isSkill ? `Agent skill scan (${apps.length} item${apps.length === 1 ? '' : 's'})` : isClient ? `MCP client configuration (${scan.files.length} file${scan.files.length === 1 ? '' : 's'}, ${apps.length} entr${apps.length === 1 ? 'y' : 'ies'})` : `MCP server scan (${apps.length} target${apps.length === 1 ? '' : 's'})`,
+    kind: isSkill ? 'agent-skill' : isClient ? 'mcp-client' : 'mcp-server', size_bytes: 0, sha256: null, identity, mcp, config_files: scan.files,
   };
   const base = { schema: 'ubel-mcp/2', tool, ...meta, report_id: generateReportId(tag, asset.asset_id), asset_id: asset.asset_id, asset_name: asset.asset_name, asset_type: asset.asset_type, machine_id: asset.machine_id };
   // `packages`: the launcher packages that were analysed, with the code chunks the static engines cut; the canonical report files them as `code_mcp_component`

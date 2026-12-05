@@ -17,6 +17,7 @@
     "binary/",
     "package/",
     "mcp/",
+    "skill/",
     "easm/",
     "canonical/",
     "bin/",
@@ -69,6 +70,7 @@
     "ubel-package": "bin/package.js",
     "ubel-mcp-client": "bin/mcp-client.js",
     "ubel-mcp-server": "bin/mcp-server.js",
+    "ubel-agent-skill": "bin/agent-skill.js",
     "ubel-url": "bin/url.js",
     "ubel-domain": "bin/domain.js",
     "ubel-host": "bin/host.js",
@@ -87,6 +89,7 @@
     "./binary": "./binary/index.js",
     "./package": "./package/index.js",
     "./mcp": "./mcp/index.js",
+    "./skill": "./skill/index.js",
     "./runtime": "./runtime/index.js"
   },
   "keywords": [
@@ -110,6 +113,8 @@
     "mcp",
     "model context protocol",
     "mcp security",
+    "agent skills",
+    "skill security",
     "tool poisoning",
     "install scripts",
     "malicious package",

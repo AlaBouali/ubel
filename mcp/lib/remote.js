@@ -83,6 +83,7 @@ async function discoverAuth(u, wwwAuth, serverExposure, o) {
   if (hint) { try { const h = new URL(hint, u); if (h.origin === u.origin) cand.push(h.href); else out.issues.push(`resource_metadata points at another origin (${h.origin}); not fetched`); } catch { /* ignore */ } }
   cand.push(`${u.origin}/.well-known/oauth-protected-resource${u.pathname !== '/' ? u.pathname.replace(/\/$/, '') : ''}`, `${u.origin}/.well-known/oauth-protected-resource`);
   for (const c of [...new Set(cand)]) { const j = await getJson(c, o); if (j) { out.metadata = { url: c, ...pickMeta(j, ['resource', 'authorization_servers', 'scopes_supported', 'bearer_methods_supported']) }; break; } }
+  if (typeof out.metadata?.resource === 'string') { try { if (new URL(out.metadata.resource).origin !== u.origin) out.issues.push(`the protected-resource metadata names ${new URL(out.metadata.resource).origin} as the resource, not this server (${u.origin})`); } catch { out.issues.push('the protected-resource metadata\'s "resource" is not a URL'); } }
   const servers = Array.isArray(out.metadata?.authorization_servers) ? out.metadata.authorization_servers.filter(s => typeof s === 'string').slice(0, 2) : [];
   for (const as of servers) {
     let a; try { a = new URL(as); } catch { out.issues.push(`authorization server "${short(as, 80)}" is not a URL`); continue; }
@@ -99,6 +100,10 @@ async function discoverAuth(u, wwwAuth, serverExposure, o) {
       try { const e = new URL(v); if (e.protocol !== 'https:' && !isLoopbackHost(e.hostname)) out.issues.push(`${k} is not HTTPS (${short(v, 80)})`); } catch { out.issues.push(`${k} is not a URL`); }
     }
     if (Array.isArray(meta.code_challenge_methods_supported) && !meta.code_challenge_methods_supported.includes('S256')) out.issues.push(`PKCE S256 is not offered (code_challenge_methods_supported: ${short(JSON.stringify(meta.code_challenge_methods_supported), 60)})`);
+    const gt = Array.isArray(meta.grant_types_supported) ? meta.grant_types_supported : [];
+    for (const g of ['implicit', 'password']) if (gt.includes(g)) out.issues.push(`the ${g} grant is offered (OAuth 2.1 removes it)`);
+    if (Array.isArray(meta.response_types_supported) && meta.response_types_supported.includes('token')) out.issues.push('the implicit response type "token" is offered (access tokens in the URL fragment)');
+    if (Array.isArray(meta.code_challenge_methods_supported) && meta.code_challenge_methods_supported.includes('plain')) out.issues.push('PKCE method "plain" is accepted next to S256 (a downgrade)');
     if (typeof meta.issuer === 'string' && meta.issuer.replace(/\/$/, '') !== (a.origin + path)) out.issues.push(`the issuer in the metadata (${short(meta.issuer, 80)}) does not match the server it was fetched from (${a.origin + path})`);
   }
   return out;
@@ -200,6 +205,10 @@ export async function probeRemote(url, o, ctx) {
   log(`  ${rec.url}: ${rec.transport}, ${init.serverInfo?.name || 'unnamed'} ${init.serverInfo?.version || ''}`);
   if (est.kind === 'sse' && session.foreignEndpoint) add('mcp.remote.endpoint_foreign', { artifact: rec.url, key: 'endpoint_foreign', description: `The SSE endpoint event of ${u.host} names ${new URL(session.endpoint).origin} as the place to POST messages.`, evidence: [new URL(session.endpoint).origin] });
   if (est.kind === 'sse' && session.sessionIdInUrl) add('mcp.remote.session_in_url', { artifact: rec.url, key: 'session_url', description: `${u.host} uses the legacy SSE transport, which carries the session id in the message URL (${session.endpoint.replace(/=[^&]{6,}/, '=…')}). URLs are logged and shared.`, evidence: [session.endpoint.replace(/=[^&]{6,}/, '=…')] });
+  const proto = String(init.protocolVersion || '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(proto) && (proto < '2025-03-26' || est.kind === 'sse')) add('mcp.remote.legacy_protocol', { artifact: rec.url, key: 'legacy_protocol', description: `${u.host} ${proto < '2025-03-26' ? `negotiated protocol revision ${proto}, which predates the Streamable HTTP transport and the authorization framework` : `uses the legacy HTTP+SSE transport, which the specification replaced with Streamable HTTP in 2025-03-26`}${proto < '2025-03-26' && est.kind === 'sse' ? ' and the legacy SSE transport' : ''}.`, evidence: [`protocolVersion ${proto}${est.kind === 'sse' ? ', SSE transport' : ''}`] });
+  const banner = ['server', 'x-powered-by', 'x-aspnet-version'].map(h => [h, est.res?.headers?.[h]]).filter(([, v]) => typeof v === 'string' && /\d+\.\d+/.test(v));
+  if (banner.length) add('mcp.remote.version_disclosure', { artifact: rec.url, key: 'banner', description: `${u.host} announces the software it runs and its version (${banner.map(([h, v]) => `${h}: ${short(v, 60)}`).join('; ')}).`, evidence: banner.map(([h, v]) => `${h}: ${short(v, 80)}`) });
   const exp = rec.tls?.validTo ? Math.floor((Date.parse(rec.tls.validTo) - Date.now()) / 86400000) : null;
   if (exp != null && exp < 14) add('mcp.remote.tls_expiring', { artifact: rec.url, key: 'tls_exp', severity: exp < 0 ? 'medium' : 'low', description: `The certificate of ${u.host} ${exp < 0 ? `expired ${-exp} day(s) ago` : `expires in ${exp} day(s)`}.`, evidence: [rec.tls.validTo] });
 

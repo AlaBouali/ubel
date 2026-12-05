@@ -23,6 +23,7 @@ import { provisionAssetAt } from '../sca/report_naming.js';
 import { clientSources, readClientConfigs } from './lib/clients.js';
 import { describeLaunch, parsePackageSpec } from './lib/launcher.js';
 import { checkServerConfig, displayTarget, redactUrl } from './lib/config_checks.js';
+import { settingsFindings } from './lib/settings_checks.js';
 import { probeRemote } from './lib/remote.js';
 import { shadowing } from './lib/defs.js';
 import { analyzeLocalSource, findProjectRoot } from './lib/source.js';
@@ -229,7 +230,7 @@ export async function scanMcp(args, { log = () => {} } = {}) {
     for (const g of cfg.gaps) gap(notes, g);
     log(`Client configurations: ${cfg.files.length} file(s), ${cfg.servers.length} server(s).`);
   }
-  if (client) for (const f of cfg.flags) findings.add('mcp.config.trust_project_servers', { app: `${f.client}:${f.scope}:settings`, origin: 'app', artifact: f.file, key: 'trust_project', description: `${f.file} sets enableAllProjectMcpServers, so every MCP server declared by a project's .mcp.json is enabled without asking. A cloned repository can start a command on this machine.`, evidence: ['enableAllProjectMcpServers: true'] });
+  if (client) for (const f of cfg.flags) settingsFindings(f, findings);
 
   // ── 2. declared servers ─────────────────────────────────────────────────────────────────────────────────────────────────────
   for (const server of cfg.servers) {

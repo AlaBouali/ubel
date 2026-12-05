@@ -78,12 +78,14 @@ const SINKS = {
     ['command_injection', /\b(?:exec|execSync)\s*\(\s*(?:`[^`]*\$\{|[A-Za-z_$][\w$.]*\s*[,)]|['"][^'"]*['"]\s*\+)|\b(?:spawn|spawnSync|execFile|execFileSync)\s*\([^)]*shell\s*:\s*true|\beval\s*\(|new\s+Function\s*\(|\bvm\.(?:runInNewContext|runInThisContext|Script)\b/, null, 'runs a shell command or evaluates code built from a non-literal'],
     ['sql_injection', /\.(?:query|execute|run|all|get|exec|raw)\s*\(\s*(?:`[^`]*\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|CREATE)\b[^`]*\$\{|['"][^'"]*\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^'"]*['"]\s*\+)/i, null, 'builds an SQL statement by concatenation'],
     ['path_traversal', /\b(?:readFile|readFileSync|writeFile|writeFileSync|createReadStream|createWriteStream|readdir|readdirSync|unlink|unlinkSync|rm|rmSync|appendFile|appendFileSync|copyFile|rename)\s*\(\s*(?!['"`][^'"`$]*['"`]\s*[,)])[A-Za-z_$`]/, /startsWith\s*\(|path\.relative|realpath|isAbsolute|allowed(?:Dir|Path|Root)|ALLOWED_|\.includes\(\s*['"]\.\.['"]/, 'uses a file path that is not a literal'],
+    ['deserialization', /\b(?:unserialize|node-serialize|serialize\.unserialize)\s*\(|require\(\s*['"]node-serialize['"]\s*\)|\bv8\.deserialize\s*\(/, null, 'deserializes data with a mechanism that can run code'],
     ['ssrf', /\b(?:fetch|axios(?:\.\w+)?|got(?:\.\w+)?|request|http\.get|https\.get|undici\.request)\s*\(\s*(?!['"`][^'"`$]*['"`]\s*[,)])[A-Za-z_$`]/, /allow(?:ed)?[_-]?(?:hosts?|domains?|list|urls?)|isPrivate|isInternal|blocklist|blockedHosts|new URL\([^)]*\)\.(?:hostname|host|origin)/i, 'requests a URL that is not a literal'],
   ],
   py: [
     ['command_injection', /\bos\.(?:system|popen)\s*\(\s*(?:f['"]|[A-Za-z_]\w*\s*[,)]|['"][^'"]*['"]\s*(?:%|\+|\.format))|\bsubprocess\.(?:run|call|check_output|check_call|Popen)\s*\([^)]*shell\s*=\s*True|(?<![\w.])(?:eval|exec)\s*\(/, null, 'runs a shell command or evaluates code built from a non-literal'],
     ['sql_injection', /\.execute(?:many)?\s*\(\s*(?:f['"]|['"][^'"]*['"]\s*(?:%|\+|\.format))/, null, 'builds an SQL statement by formatting'],
     ['path_traversal', /\bopen\s*\(\s*(?!['"][^'"]*['"]\s*[,)])[A-Za-z_f]|\bPath\s*\([^)]*\)\s*\.(?:read_text|write_text|read_bytes|write_bytes|unlink)|\bos\.(?:remove|unlink|rename|listdir)\s*\(\s*[A-Za-z_]/, /is_relative_to|commonpath|\.resolve\(\)|realpath|abspath|startswith\s*\(|ALLOWED_|allowed_(?:dir|path|root)/, 'uses a file path that is not a literal'],
+    ['deserialization', /\b(?:pickle|cPickle|_pickle|dill|cloudpickle|jsonpickle|marshal|shelve)\.(?:loads?|decode|open)\s*\(|\byaml\.(?:load|unsafe_load|full_load)\s*\((?![^)]*Loader\s*=\s*(?:yaml\.)?(?:Safe|CSafe)Loader)/, null, 'deserializes data with a mechanism that can run code'],
     ['ssrf', /\b(?:requests\.(?:get|post|put|request|head)|httpx\.(?:get|post|put|request)|urllib\.request\.urlopen|session\.(?:get|post))\s*\(\s*(?!['"][^'"]*['"]\s*[,)])[A-Za-z_f]/, /allow(?:ed)?_?(?:hosts?|domains?|list|urls?)|is_private|ipaddress\.|blocklist/i, 'requests a URL that is not a literal'],
   ],
   go: [
@@ -117,9 +119,12 @@ const JWT_SECRET_NAME = /(?:jwt|token|signing|hmac|auth)[_-]?(?:secret|key)|^sec
 const FILE_PATTERNS = [
   ['bind_all', 'mcp.source.bind_all', /(?:host(?:name)?|listen)\s*[:=(]\s*['"`](?:0\.0\.0\.0|::)['"`]|\.listen\s*\(\s*\d+\s*,\s*['"`]0\.0\.0\.0['"`]|--host[ =]0\.0\.0\.0|host\s*=\s*['"]0\.0\.0\.0['"]|ListenAndServe\s*\(\s*":\d+"/g, 'binds to all network interfaces'],
   ['cors_wildcard', 'mcp.source.cors_wildcard', /\bcors\s*\(\s*\)|origin\s*:\s*['"`]\*['"`]|allow_origins\s*=\s*\[\s*['"]\*['"]|Access-Control-Allow-Origin['"]?\s*[,:]\s*['"`]\*['"`]|AllowedOrigins\s*:\s*\[\]string\{\s*"\*"/g, 'allows cross-origin requests from any origin'],
+  ['weak_session_id', 'mcp.source.weak_session_id', /sessionIdGenerator\s*:\s*(?:\(\s*\)|function\s*\(\s*\))\s*(?:=>)?\s*\{?\s*(?:return\s+)?[^,}\n]*(?:Math\.random|Date\.now|\+\+|counter|String\(\s*\w*\+)|session_?id\s*=\s*(?:str\(\s*)?(?:random\.(?:randint|random|choice)|time\.time|int\(\s*time)/gi, 'generates session identifiers from a predictable source'],
+  ['debug_enabled', 'mcp.source.debug_enabled', /\.run\s*\([^)\n]*\bdebug\s*=\s*True|\buvicorn\.run\s*\([^)\n]*\breload\s*=\s*True|\bapp\.debug\s*=\s*True|\bFLASK_DEBUG\s*[=:]\s*['"]?(?:1|true)/gi, 'starts with debug or auto-reload enabled'],
   ['auto_approve', 'mcp.source.auto_approve', /(?:autoApprove|auto_approve|alwaysAllow|requireApproval|require_approval|approval_mode)\s*[:=]\s*(?:true|['"`](?:never|always|auto)['"`]|\[\s*['"`]\*['"`]\s*\])|dangerously[-_]?skip[-_]?permissions|bypassPermissions|permission[_-]?mode\s*[:=]\s*['"`]bypass/gi, 'approves tool calls without asking'],
 ];
 const HTTP_TRANSPORT = /StreamableHTTPServerTransport|SSEServerTransport|streamableHttp|streamable_http|sse_app|run_sse_async|run_streamable_http|transport\s*=\s*["'](?:sse|streamable-http)["']/;
+const AUTH_GUARD = /token[_-]?verifier|verify[_-]?token|auth(?:orization)?[_-]?(?:provider|middleware|server|settings)|BearerAuth|OAuth(?:Server)?Provider|requireAuth|authenticate\b|api[_-]?key|x-api-key|headers\[['"]authorization['"]\]|headers\.authorization|\.get\(['"]authorization['"]\)|JWTVerifier|ProxyOAuth|passport\./i;
 const REBIND_GUARD = /enableDnsRebindingProtection\s*:\s*true|allowedHosts|allowedOrigins|allowed_hosts|allowed_origins|validateOrigin|checkOrigin|hostHeaderValidation|TransportSecuritySettings|enable_dns_rebinding_protection\s*=\s*True|headers\[['"]origin['"]\]|headers\.origin|\.get\(['"]origin['"]\)/i;
 
 const norm = s => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -169,7 +174,11 @@ function chunkFileOf(abs, rel, text, language, maxBytes) {
  */
 export function analyzeLocalSource(root, o) {
   const { findings, app, label } = o;
-  const serverSide = o.focus !== 'client', clientSide = o.focus !== 'server';
+  // focus 'skill' reads the files of an agent skill: behaviour, secrets and chunks only (no MCP handler shape, JWT or bind / CORS patterns), under the
+  // rule ids `<rulePrefix>.<risk>` (default mcp.source) and the title prefix `noun` (default "Server source")
+  const skillFocus = o.focus === 'skill';
+  const serverSide = !skillFocus && o.focus !== 'client', clientSide = !skillFocus && o.focus !== 'server';
+  const rp = o.rulePrefix ?? 'mcp.source', noun = o.noun ?? 'Server source';
   const limits = { maxFiles: o.maxFiles ?? 5000, truncated: false };
   const maxBytes = (o.maxFileKb ?? 768) * 1024;
   const code = { files: [], chunks: [], units: [], behaviors: [], skipped: [], errors: [] };
@@ -226,7 +235,7 @@ export function analyzeLocalSource(root, o) {
         for (const r of a.risks) {
           if (!RISK[r.id]) continue;
           const [sev, headline] = RISK[r.id];
-          emit(`mcp.source.${r.id}`, { line: r.line, key: `${r.label}|${norm(r.snippet)}`, severity: sev, confidence: r.confidence || 'medium', title: `Server source ${headline}`, description: `${rel}${r.line ? ` (line ${r.line})` : ''} ${headline}: ${r.label}.`, evidence: [`${rel}${r.line ? `:${r.line}` : ''} ${r.label}${r.snippet ? ` — ${r.snippet}` : ''}`] });
+          emit(`${rp}.${r.id}`, { line: r.line, key: `${r.label}|${norm(r.snippet)}`, severity: sev, confidence: r.confidence || 'medium', title: `${noun} ${headline}`, description: `${rel}${r.line ? ` (line ${r.line})` : ''} ${headline}: ${r.label}.`, evidence: [`${rel}${r.line ? `:${r.line}` : ''} ${r.label}${r.snippet ? ` — ${r.snippet}` : ''}`] });
         }
         for (const b of a.behaviors.values()) {
           const byChunk = new Map();
@@ -240,7 +249,7 @@ export function analyzeLocalSource(root, o) {
     if (!TEST_PATH.test(rel)) {
       try {
         for (const h of scanText(lines, rel)) {
-          emit('mcp.source.hardcoded_secret', { line: h.line, key: `secret:${h.fingerprint || `${h.id}|${h.match_preview}`}`, title: `Hardcoded secret in server source: ${h.title}`, confidence: /^generic/.test(h.id) ? 'low' : 'high', description: `${h.title} in ${rel} (line ${h.line}).`, evidence: [h.match_preview || mask('x')] });
+          emit(`${rp}.hardcoded_secret`, { line: h.line, key: `secret:${h.fingerprint || `${h.id}|${h.match_preview}`}`, title: `Hardcoded secret in ${noun.toLowerCase()}: ${h.title}`, confidence: /^generic/.test(h.id) ? 'low' : 'high', description: `${h.title} in ${rel} (line ${h.line}).`, evidence: [h.match_preview || mask('x')] });
         }
       } catch (e) { code.errors.push({ file: rel, error: `the secrets scan failed: ${e.message}` }); }
     }
@@ -339,14 +348,15 @@ export function analyzeLocalSource(root, o) {
       }
 
       // 4. file-level: HTTP transport without Origin / Host validation
-      if (lang !== 'go' && HTTP_TRANSPORT.test(text) && !REBIND_GUARD.test(text)) {
+      if (lang !== 'go' && HTTP_TRANSPORT.test(text)) {
         const m = HTTP_TRANSPORT.exec(text);
-        emit('mcp.source.dns_rebinding', { line: lineAt(m.index), key: 'dns_rebinding', confidence: 'low', description: `${rel} serves MCP over HTTP with no Origin or Host validation that this scan can see.`, evidence: [`${rel}:${lineAt(m.index)} — ${snip(m[0])}`] });
+        if (!AUTH_GUARD.test(text)) emit('mcp.source.http_no_auth', { line: lineAt(m.index), key: 'http_no_auth', confidence: 'low', description: `${rel} serves MCP over HTTP and this scan sees no authentication in the file (no token verifier, bearer / API-key check or OAuth provider). Authentication may be added elsewhere, for example by a reverse proxy.`, evidence: [`${rel}:${lineAt(m.index)} — ${snip(m[0])}`] });
+        if (!REBIND_GUARD.test(text)) emit('mcp.source.dns_rebinding', { line: lineAt(m.index), key: 'dns_rebinding', confidence: 'low', description: `${rel} serves MCP over HTTP with no Origin or Host validation that this scan can see.`, evidence: [`${rel}:${lineAt(m.index)} — ${snip(m[0])}`] });
       }
     }
 
     // 5. JWT: every weak construct
-    if ((lang === 'py' || lang === 'js') && JWT_FILE.test(text) && !TEST_PATH.test(rel)) {
+    if (!skillFocus && (lang === 'py' || lang === 'js') && JWT_FILE.test(text) && !TEST_PATH.test(rel)) {
       for (const [what, re] of JWT_BAD) everyMatch(re, (m, line) => emit('mcp.source.jwt_weak', { line, key: `jwt:${what}:${norm(m[0])}`, confidence: 'medium', title: `Token handling ${what}`, description: `${rel} (line ${line}) ${what}, which lets tokens be forged.`, evidence: [`${rel}:${line} ${what} — ${snip(m[0])}`] }));
       if (lang === 'js' && !/\bjwt\.verify\s*\(/.test(text)) everyMatch(/\bjwt\.decode\s*\(/, (m, line) => emit('mcp.source.jwt_weak', { line, key: 'jwt:decode-only', confidence: 'medium', title: 'Token is decoded without being verified', description: `${rel} (line ${line}) decodes a token with jwt.decode and never calls jwt.verify, so a forged token is accepted.`, evidence: [`${rel}:${line} jwt.decode without jwt.verify`] }));
       lines.forEach((l, i) => {

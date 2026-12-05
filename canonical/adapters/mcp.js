@@ -1,9 +1,12 @@
 'use strict';
-// MCP family → canonical: ubel-mcp-client, ubel-mcp-server.
+// MCP family → canonical: ubel-mcp-client, ubel-mcp-server, ubel-agent-skill.
 // Original keys used: schema (ubel-mcp/2), tool, target, apps[] (platform "mcp"), vulnerabilities[] / secrets[] / misconfigurations[],
 // packages[], analysis, summary, stats, compliance_summary, executive_summary, diffs.
 //
-// There are exactly THREE kinds of component in an MCP report, and every finding is about one of them. Nothing else is an inventory entry:
+// There are exactly THREE kinds of component in an MCP report, and every finding is about one of them. Nothing else is an inventory entry.
+// (An ubel-agent-skill report is the same shape with one difference: what a server is here is an `agent_skill` — a skill, agent or command definition
+// found on disk, id "<client>:<scope>:<kind>:<name>". It has no tools of its own and no URL; the findings of its text, manifest, scripts and files are on it,
+// the chunks of its scripts are `code_mcp_component` exactly as a server's source is.)
 //
 //   remote_mpc_server   id = the server's URL (origin + path: never credentials, never a query).
 //                       A server that has no URL (a local, stdio server declared by a client configuration) keeps the id the configuration gave it
@@ -36,18 +39,19 @@ import { arr, isObj, first, mkFinding, observe, mkInventory, makeRel, uniq, appl
 import { resolveType, isDepAdvisory } from './appscan.js';
 import '../../package/lib/rules.js';   // the package and MCP catalogs register their rules in the shared table (mobile/lib/rules.js) when imported
 import '../../mcp/lib/rules.js';
+import '../../skill/lib/rules.js';
 
 export const family = 'mcp';
 
 // the three component types of an MCP report
-export const MCP_COMPONENT = { SERVER: 'remote_mpc_server', TOOL: 'remote_mpc_tool', CODE: 'code_mcp_component' };
-const { SERVER, TOOL, CODE } = MCP_COMPONENT;
+export const MCP_COMPONENT = { SERVER: 'remote_mpc_server', TOOL: 'remote_mpc_tool', CODE: 'code_mcp_component', SKILL: 'agent_skill' };
+const { SERVER, TOOL, CODE, SKILL } = MCP_COMPONENT;
 
 const ordinalLess = (s) => String(s).replace(/#\d+$/, '');                         // "process:node#4121" → "process:node": a pid is not part of an identity
 const splitUnit = (u) => { const i = String(u).indexOf(':'); return i < 0 ? ['unit', String(u)] : [String(u).slice(0, i), String(u).slice(i + 1)]; };
 // the URL a server is known by: origin + path, so credentials and query strings never reach an id
 const urlKey = (raw) => { try { const u = new URL(String(raw)); return `${u.origin}${u.pathname}`; } catch { return null; } };
-const NO_URL = new Set(['stdio', 'source', 'package']);                           // transports of a record that is not reached over HTTP / SSE
+const NO_URL = new Set(['stdio', 'source', 'package', 'skill']);                           // transports of a record that is not reached over HTTP / SSE
 
 const BEHAVIOR_SEV = {
   file_io: 'info', network: 'info', ipc: 'info', crypto: 'info', system_info: 'info', reflection: 'info',
@@ -85,6 +89,7 @@ export function translate(p, opts, H) {
   const sid = (a) => R.rel(String(a.id));                                // the record of a declared / probed server, a source or a package given on the command line
   const appFor = (ref) => apps.find((a) => a.id === ref || a.key === ref || a.name === ref) || null;
   const nameOf = (a) => R.text(String(first(a.name, a.id)));
+  const typeOf = (a) => (a && a.transport === 'skill' ? SKILL : SERVER);          // what a record that is read from disk as a skill stands for
   // where a source was read from, for people: its place under the working directory, or its folder name. Never an absolute path.
   const shortRoot = (r) => { const x = R.rel(String(r ?? '')); return path.isAbsolute(x) || /^[A-Za-z]:[\\/]/.test(x) ? (path.basename(x) || x) : x; };
 
@@ -95,13 +100,13 @@ export function translate(p, opts, H) {
     const id = serverId(a);
     const { source, definitions, observed, remote, launch, ...rest } = a;
     return entry({
-      component_id: id, component_name: serverUrl(a) ?? nameOf(a), status: 'unknown', type: SERVER,
-      details: R.deep({ ...rest, platform: 'mcp', kind: serverUrl(a) ? 'remote' : 'local', url: serverUrl(a), transport: a.transport, target: a.target, launch: launch ?? null, remote: remote ?? null, server_info: a.server_info ?? null,
+      component_id: id, component_name: serverUrl(a) ?? nameOf(a), status: 'unknown', type: typeOf(a),
+      details: R.deep({ ...rest, platform: 'mcp', kind: a.transport === 'skill' ? 'skill' : serverUrl(a) ? 'remote' : 'local', url: serverUrl(a), transport: a.transport, target: a.target, launch: launch ?? null, remote: remote ?? null, server_info: a.server_info ?? null,
         source: source ? { root: shortRoot(source.root), files: source.files, analysed: source.analysed, tools: arr(source.tools).length, chunks: arr(source.code?.chunks).length } : null,
         definitions: definitions ? { tools: arr(definitions.tools).length, resources: arr(definitions.resources).length, prompts: arr(definitions.prompts).length, summary: definitions.summary ?? null } : null }),
     });
   };
-  const serverRef = (a) => { const e = serverEntry(a); return { id: e.component_id, name: e.component_name, type: SERVER }; };
+  const serverRef = (a) => { const e = serverEntry(a); return { id: e.component_id, name: e.component_name, type: typeOf(a) }; };
   // a source or a package given on the command line is only code: it has no server entry unless a finding needs one
   for (const a of apps) if (a.transport !== 'source' && a.transport !== 'package') serverEntry(a);
   const ownerServer = (a) => (a && a.transport !== 'source' && a.transport !== 'package' ? serverId(a) : null);
@@ -354,8 +359,26 @@ export function translate(p, opts, H) {
       }
     }
 
+    // a skill: what it pre-approves (one observation per entry of allowed-tools) and what it is made of
+    if (a.transport === 'skill') {
+      const me = serverRef(a);
+      for (const t of arr(a.skill?.allowed_tools)) {
+        out.findings.push(observe({
+          component_id: me.id, component_name: me.name, component_type: SKILL, rule_id: 'behavior.skill.allowed_tool', finding_id: sha('behavior.skill.allowed_tool', s, String(t)),
+          title: `Skill pre-approves: ${t}`, severity: 'info', type: TYPES.BEHAVIOR,
+          details: R.deep({ ...base, unit: `permission:${t}`, tool: t, artifact: `allowed-tools ${t}`, description: `While the ${a.skill?.kind ?? 'skill'} "${cname}" is active, ${t} runs without asking.` }),
+        }));
+      }
+      out.findings.push(observe({
+        component_id: me.id, component_name: me.name, component_type: SKILL, rule_id: 'behavior.skill.contents', finding_id: sha('behavior.skill.contents', s),
+        title: `Skill contents: ${a.skill?.files ?? 0} file(s)`, severity: 'info', type: TYPES.BEHAVIOR,
+        details: R.deep({ ...base, unit: 'skillfile:contents', files: a.skill?.files ?? 0, scripts: a.skill?.scripts ?? 0, bytes: a.skill?.bytes ?? 0, hooks: a.skill?.hooks ?? 0, artifact: a.target,
+          description: `${a.skill?.description ? `${a.skill.description} ` : ''}The skill holds ${a.skill?.files ?? 0} file(s), ${a.skill?.scripts ?? 0} of them scripts.` }),
+      }));
+    }
+
     // the processes seen running, and each socket they listen on: observations on the server they belong to
-    const srv = ownerServer(a) ? serverRef(a) : null;
+    const srv = ownerServer(a) && a.transport !== 'skill' ? serverRef(a) : null;
     if (!srv) continue;
     for (const o of arr(a.observed)) {
       const hit = procOf.get(`${s}\u0000${o.pid}`);
@@ -391,13 +414,13 @@ export function translate(p, opts, H) {
   // Parts of the artifact the scan could not look at: a clean list over incomplete coverage must not read as "all clear". A gap is a sentence, not a
   // component: it is filed on the server when the report has exactly one. With several components it is about none of them in particular, so it stays in
   // `policy.analysis.gaps` and in the scope's `partial` status (the gate already reports exit 3) rather than on an entry it does not belong to.
-  const servers = out.inventory.filter((c) => c.type === SERVER);
+  const servers = out.inventory.filter((c) => c.type === SERVER || c.type === SKILL);
   const gapSrv = servers.length === 1 && apps.length === 1 ? servers[0] : null;
   if (gapSrv) {
     for (const gap of arr(p.analysis?.gaps)) {
       const text = String(typeof gap === 'string' ? gap : JSON.stringify(gap));
       out.findings.push(observe({
-        component_id: gapSrv.component_id, component_name: gapSrv.component_name, component_type: SERVER, rule_id: 'coverage.gap', finding_id: sha('coverage.gap', gapSrv.component_id, text),
+        component_id: gapSrv.component_id, component_name: gapSrv.component_name, component_type: gapSrv.type, rule_id: 'coverage.gap', finding_id: sha('coverage.gap', gapSrv.component_id, text),
         title: `Part of the artifact could not be analysed: ${text.length > 90 ? `${text.slice(0, 87)}…` : text}`, severity: 'low', type: TYPES.COVERAGE,
         details: R.deep({ description: text, artifact: gapSrv.component_name }),
       }));
@@ -438,7 +461,7 @@ export function translate(p, opts, H) {
   // Code has no parent in the report (a chunk is flat, as in ubel-sast), so the server whose source or launcher it is tells it by the code's own status
   for (const c of out.inventory) {
     if (c.type !== CODE || !owners.has(c.component_id) || (c.status !== 'vulnerable' && c.status !== 'infected')) continue;
-    const srv = inv.get(`${SERVER}\u0000${owners.get(c.component_id)}`);
+    const srv = inv.get(`${SERVER}\u0000${owners.get(c.component_id)}`) || inv.get(`${SKILL}\u0000${owners.get(c.component_id)}`);
     if (!srv) continue;
     if (c.status === 'infected' || srv.status === 'clean' || srv.status === 'unknown') srv.status = c.status;
     if (c.violate_policy === true) srv.violate_policy = true;
@@ -485,7 +508,7 @@ export function restore(c) {
   if (target_type !== undefined) target.type = target_type;
   if (target_status !== undefined) target.status = target_status;
   // the renderer must know this is an MCP report even when it holds only code (a source given on the command line has no server entry)
-  const servers = arr(c.inventory).filter((i) => i.type === SERVER).map((i) => i.details);
+  const servers = arr(c.inventory).filter((i) => i.type === SERVER || i.type === SKILL).map((i) => i.details);
   return {
     schema: 'ubel-mcp/2', tool: c.metadata?.tool_info?.tool_cli ?? `ubel-${si.scan_type}`, tool_version: c.metadata?.tool_info?.tool_version,
     generated_at: si.generated_at, report_id: si.report_id, asset_id: si.asset_id, asset_name: si.asset_name, asset_type: si.asset_type, machine_id: si.machine_id,

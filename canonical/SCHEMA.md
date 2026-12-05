@@ -21,7 +21,7 @@ JSON. `canonical/index.js toCanonical()` runs each family's adapter and then `co
 | `compliance_summary`, `executive_summary` | object \| null | family-specific |
 
 `metadata.scan_info.is_blocked` is `!policy.decision.allowed`. `metadata.scan_info.scan_family` says which translator produced the report:
-`sca` · `sast` (SAST and malware) · `cloud` · `posture` (vm, k8s) · `identity` (ad, eid) · `runtime` · `easm` · `appscan` (mobile, binary, package) · `mcp` (ubel-mcp-client, ubel-mcp-server); `scan_type`
+`sca` · `sast` (SAST and malware) · `cloud` · `posture` (vm, k8s) · `identity` (ad, eid) · `runtime` · `easm` · `appscan` (mobile, binary, package) · `mcp` (ubel-mcp-client, ubel-mcp-server, ubel-agent-skill); `scan_type`
 next to it is the tool (`npm`, `analyze`, `url`, `mobile` …). Route on `scan_family`.
 
 ## Finding
@@ -90,7 +90,7 @@ Rules:
 |---|---|---|
 | `component_id` | string | **unique in the report** (an id two types would share becomes `<type>:<id>` for the second) and stable across scans |
 | `component_name` | string | |
-| `type` | string | `dependency`, `application`, `code`, `file`, `url`, `domain`, `ip`, `network_service`, `host`, `container`, `cloud_resource`, `cloud_region`, `cloud_account`, `cloud_provider`, `kubernetes_resource`, `kubernetes_cluster`, `api`, `process`, `artifact`, `scan_target` … An MCP report (`scan_family` `mcp`) has exactly three: `remote_mpc_server` (id = the server's URL), `remote_mpc_tool` (id = `<server url>:<tool>` or `<server url>:<tool>/<parameter>`) and `code_mcp_component` (id = the chunk id, as in SAST / malware) |
+| `type` | string | `dependency`, `application`, `code`, `file`, `url`, `domain`, `ip`, `network_service`, `host`, `container`, `cloud_resource`, `cloud_region`, `cloud_account`, `cloud_provider`, `kubernetes_resource`, `kubernetes_cluster`, `api`, `process`, `artifact`, `scan_target` … An MCP report (`scan_family` `mcp`) has exactly three: `remote_mpc_server` (id = the server's URL), `remote_mpc_tool` (id = `<server url>:<tool>` or `<server url>:<tool>/<parameter>`) and `code_mcp_component` (id = the chunk id, as in SAST / malware); an `ubel-agent-skill` report has `agent_skill` (id = the skill's, agent's or command's name, `<client>:<scope>:<kind>:<name>`; its `details` carry `skill` and `integrity`) in place of the server, and its scripts are `code_mcp_component` entries |
 | `status` | string | the module's own word, unchanged (`vulnerable`, `misconfigured`, `non_compliant`, `running`, `open` …) |
 | `state` | string | the same words for every family: `affected` · `infected` · `clean` · `partial` · `not_assessed` · `filtered` · `present` (meanings: `counts.js INVENTORY_NORMAL_STATES`) |
 | `violate_policy` | bool \| null | true when a finding about it violates the gate (or the engine says so); false when assessed and nothing violates; null when not evaluated |
@@ -155,6 +155,7 @@ LAPS, LDAP signing …), `misconfig` (everything else).
 
 ## Versions
 
+* *No version change for ubel-agent-skill.* Its reports use `scan_family` `mcp` (already in the enum), a free-form `scan_type` (`agent-skill`) and a new value of the free-form inventory `type` (`agent_skill`); a validator that accepts `0.2.0` reports accepts them.
 * `0.2.0` — adds the `identity` value of `metadata.scan_info.scan_family` (ubel-ad, ubel-eid) and its inventory types (`ad_*`, `entra_*`,
   `directory_object`). Nothing is removed or renamed: apart from the `schema` value, a `0.1.0` report has the same shape. A consumer that
   validates strictly against `0.1.0.json` rejects `identity` reports, which is why the version was raised.

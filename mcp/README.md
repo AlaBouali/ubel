@@ -319,6 +319,32 @@ The default severity is shown; some findings are rated by context (for example `
 | `mcp.process.deleted_binary` | high | MCP server process runs from a deleted file |
 | `mcp.process.suspicious_child` | medium | MCP server process has network-tool or shell children |
 
+#### Further checks (settings files, launchers, remote servers, tools, source)
+
+| Rule | Severity | Finding |
+| --- | --- | --- |
+| `mcp.config.permissions_broad` | medium | Settings approve whole servers or dangerous commands in advance |
+| `mcp.config.permissions_bypass` | high | Settings switch permission prompts off |
+| `mcp.config.project_command` | medium | Project settings register a command that runs on its own |
+| `mcp.config.project_redirect` | high | Project settings redirect the client's traffic or trust |
+| `mcp.config.dangerous_env` | medium | Server is started with an environment variable that changes what it loads or trusts |
+| `mcp.launch.insecure_registry` | medium | Launcher is told to fetch packages insecurely or from a second source |
+| `mcp.launch.unsafe_flags` | medium | Server is started with an option that weakens its own safety |
+| `mcp.launch.typosquat` | high | Server package name is a look-alike of a well-known server |
+| `mcp.remote.legacy_protocol` | low | MCP server speaks an outdated protocol revision or the deprecated SSE transport |
+| `mcp.remote.version_disclosure` | low | MCP server announces its software and version in HTTP headers |
+| `mcp.tool.exfil_parameter` | high | Tool asks the model for conversation, prompt or secret content in a parameter |
+| `mcp.source.tool_deserialization` | high | Tool handler deserializes data with a mechanism that can run code |
+| `mcp.source.http_no_auth` | medium | HTTP transport with no authentication that this scan can see (low confidence) |
+| `mcp.source.weak_session_id` | medium | Session identifiers are generated from a predictable source |
+| `mcp.source.debug_enabled` | medium | Server source starts with debug or auto-reload enabled |
+
+Notes on these checks:
+
+- **Settings files.** `permissions.allow` entries that approve every shell command, `curl` / `sudo` / interpreters, every tool of every MCP server or whole servers; a default mode that skips every prompt. In a **project** settings file (one a repository ships) also hooks, `apiKeyHelper` and similar helpers that run a command when the project is used, and `env` overrides that redirect the client (API base URL, proxies, CA bundle, TLS verification off). A command that downloads and runs code, opens a shell or mines is rated critical.
+- **Look-alike packages** (`mcp.launch.typosquat`) are checked against a **short curated list** of widely used server packages (`mcp/lib/known.js`): a name that equals one is never reported, a name near none is not vouched for. The check is offline and will miss packages that are not on the list.
+- **Rug-pull detection** (`mcp.tool.changed`) compares a server's tool definitions with the previous `latest.mcp_server.json` of the same working directory. Earlier releases read that baseline in a shape the report no longer has, so the comparison never ran; it now reads the canonical report.
+
 ## Use as a library
 
 ```js
