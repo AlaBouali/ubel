@@ -32,7 +32,7 @@ export function loadBaseline(workingDir, tag) {
       }
       for (const c of j.inventory) if (c?.type === 'remote_mpc_server' && c.details?.key && tools.has(c.component_id) && !map.has(c.details.key)) map.set(c.details.key, { tools: tools.get(c.component_id) });
       // an agent skill: what it was made of (a SHA-256 per file and one over all of them), for ubel-agent-skill's integrity check
-      for (const c of j.inventory) if (c?.type === 'agent_skill' && c.details?.key && typeof c.details.integrity?.hash === 'string' && !map.has(c.details.key)) map.set(c.details.key, { skill: c.details.integrity });
+      for (const c of j.inventory) if (c?.type === 'agent_skill' && c.details?.key && c.details.integrity && typeof c.details.integrity === 'object' && !map.has(c.details.key)) map.set(c.details.key, { skill: c.details.integrity });
     }
   } catch { /* first scan, or an unreadable previous report: no baseline */ }
   return map;

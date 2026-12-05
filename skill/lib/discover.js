@@ -20,22 +20,30 @@ const PROJECT_PLACES = [
 const SKIP_DIRS = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv', '.tox', 'dist', 'build']);
 const MAX_ITEMS = 2000;
 
-const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+// lstat is intentional: discovery must not turn a directory or manifest symlink into a traversal.
+const lstat = p => { try { return fs.lstatSync(p); } catch { return null; } };
+const isDir = p => !!lstat(p)?.isDirectory();
+const isFile = p => !!lstat(p)?.isFile();
+const isLink = p => !!lstat(p)?.isSymbolicLink();
 const list = p => { try { return fs.readdirSync(p, { withFileTypes: true }); } catch { return []; } };
 
 /** Folders under `root` (at any depth up to `depth`) that hold a SKILL.md. */
 function skillDirs(root, depth, out, seen) {
   if (out.length >= MAX_ITEMS) return;
-  if (isFile(path.join(root, 'SKILL.md'))) { const real = safeReal(root); if (!seen.has(real)) { seen.add(real); out.push(root); } return; }
+  // A regular SKILL.md is sufficient; a symlinked manifest is also surfaced so the
+  // scanner can report it, but the manifest itself is never opened.
+  const manifest = lstat(path.join(root, 'SKILL.md'));
+  if (manifest?.isFile() || manifest?.isSymbolicLink()) { const real = safeReal(root); if (!seen.has(real)) { seen.add(real); out.push(root); } return; }
   if (depth <= 0) return;
   for (const e of list(root)) {
-    if (SKIP_DIRS.has(e.name) || (!e.isDirectory() && !e.isSymbolicLink())) continue;
+    // Dirent.isDirectory() is false for symlinks. Never stat() a link to decide
+    // whether it is a directory: stat() follows it.
+    if (SKIP_DIRS.has(e.name) || !e.isDirectory()) continue;
     const p = path.join(root, e.name);
     if (isDir(p)) skillDirs(p, depth - 1, out, seen);
   }
 }
-const safeReal = p => { try { return fs.realpathSync(p); } catch { return p; } };
+const safeReal = p => { const st = lstat(p); if (st?.isSymbolicLink()) return path.resolve(p); try { return fs.realpathSync(p); } catch { return p; } };
 
 /** Markdown files under `root`, as agents / commands (a command in a sub-folder is named "folder:name"). */
 function markdownFiles(root, depth, out, base = root) {
@@ -44,7 +52,7 @@ function markdownFiles(root, depth, out, base = root) {
     if (SKIP_DIRS.has(e.name)) continue;
     const p = path.join(root, e.name);
     if (e.isDirectory() && depth > 0) markdownFiles(p, depth - 1, out, base);
-    else if ((e.isFile() || e.isSymbolicLink()) && /\.(?:md|markdown)$/i.test(e.name) && isFile(p)) out.push({ file: p, stem: path.relative(base, p).replace(/\.(?:md|markdown)$/i, '').split(path.sep).join(':') });
+    else if ((e.isFile() || e.isSymbolicLink()) && /\.(?:md|markdown)$/i.test(e.name)) out.push({ file: p, stem: path.relative(base, p).replace(/\.(?:md|markdown)$/i, '').split(path.sep).join(':') });
   }
 }
 
@@ -91,6 +99,8 @@ export function discover({ home, projects, paths, user = true, plugins = true })
       if (/^SKILL\.md$/i.test(path.basename(p))) { const real = safeReal(path.dirname(p)); if (!seen.has(`s:${real}`)) { seen.add(`s:${real}`); items.push({ client: 'path', scope: 'target', kind: 'skill', dir: path.dirname(p), file: p }); } }
       else if (/\.(?:md|markdown)$/i.test(p)) items.push({ client: 'path', scope: 'target', kind: /[\\/]agents[\\/]/.test(p) ? 'agent' : 'command', dir: null, file: p, stem: path.basename(p).replace(/\.(?:md|markdown)$/i, '') });
       else gaps.push(`--path ${raw}: not a SKILL.md or a Markdown file.`);
+    } else if (isLink(p)) {
+      gaps.push(`--path ${raw}: symbolic links are not followed; pass the real file or directory if it should be scanned.`);
     } else if (isDir(p)) {
       const before = items.length;
       const dirs = []; skillDirs(p, 6, dirs, new Set());

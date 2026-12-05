@@ -31,7 +31,7 @@ import { BUDGET_CHARS, snip } from '../mcp/lib/defs.js';
 import { discover } from './lib/discover.js';
 import { splitFrontmatter, field, toolList } from './lib/frontmatter.js';
 import { checkManifest, checkPermissions, checkInstructions, checkHidden, shadowing } from './lib/checks.js';
-import { scanSkillFolder, integrityOf } from './lib/files.js';
+import { scanSkillFolder, integrityOf, hashFile } from './lib/files.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
@@ -102,6 +102,38 @@ const clean = s => String(s ?? '').replace(/[\u0000-\u001F\u007F-\u009F​-‏�
 const inside = (root, p) => { const r = path.relative(root, p); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); };
 const posix = p => p.split(path.sep).join('/');
 
+/** Open a regular file without following a final-component symlink. Verify the opened
+ * descriptor still identifies the file observed by lstat, then read at most `limit`. */
+function readRegularFile(abs, limit = MAX_DEFINITION) {
+  const before = fs.lstatSync(abs);
+  if (!before.isFile() || before.isSymbolicLink()) {
+    const err = new Error('not a regular file (symbolic links are not followed)');
+    err.code = before.isSymbolicLink() ? 'ELOOP' : 'EINVAL';
+    throw err;
+  }
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(abs, flags);
+  try {
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) {
+      const err = new Error('file changed while it was being opened');
+      err.code = 'ESTALE';
+      throw err;
+    }
+    const size = Math.min(opened.size, limit);
+    const buf = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const n = fs.readSync(fd, buf, offset, size - offset, offset);
+      if (!n) break;
+      offset += n;
+    }
+    return { text: buf.subarray(0, offset).toString('utf8'), size: opened.size };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Runs the whole scan and returns what the report needs; writes nothing. Exported for use as a library. */
 export async function scanSkills(args, { log = () => {} } = {}) {
   const notes = new Notes();
@@ -137,11 +169,16 @@ export async function scanSkills(args, { log = () => {} } = {}) {
   for (const item of found.items) {
     let text;
     try {
-      const st = fs.statSync(item.file);
-      if (st.size > MAX_DEFINITION) g(`${display(item.file, item.scope)} is larger than ${MAX_DEFINITION / 1048576} MB; only its first part was read.`);
-      const fd = fs.openSync(item.file, 'r');
-      try { const buf = Buffer.alloc(Math.min(st.size, MAX_DEFINITION)); fs.readSync(fd, buf, 0, buf.length, 0); text = buf.toString('utf8'); } finally { fs.closeSync(fd); }
-    } catch (e) { g(`${display(item.file, item.scope)} could not be read (${e.code || e.message}).`); continue; }
+      const read = readRegularFile(item.file, MAX_DEFINITION);
+      if (read.size > MAX_DEFINITION) g(`${display(item.file, item.scope)} is larger than ${MAX_DEFINITION / 1048576} MB; only its first part was read.`);
+      text = read.text;
+    } catch (e) {
+      g(`${display(item.file, item.scope)} could not be read (${e.code || e.message}); symbolic links are never followed.`);
+      // Keep a skill folder with a symlinked SKILL.md in the scan so walkSkill can
+      // report the link itself; never parse or read its target.
+      if (item.dir && item.kind === 'skill') text = '';
+      else continue;
+    }
 
     const fileShown = display(item.file, item.scope);
     const dirName = item.dir ? path.basename(item.dir) : null;
@@ -163,7 +200,8 @@ export async function scanSkills(args, { log = () => {} } = {}) {
 
     let pkg = null;
     if (item.dir) pkg = scanSkillFolder(item.dir, ctx, budget);
-    const integrity = pkg ? pkg.integrity : integrityOf([{ path: mainRel, sha256: crypto.createHash('sha256').update(text).digest('hex'), bytes: Buffer.byteLength(text) }]);
+    const integrity = pkg ? pkg.integrity : integrityOf([{ path: mainRel, sha256: hashFile(item.file), bytes: fs.lstatSync(item.file).size }]);
+    if (!integrity.complete) g(`${fileShown}: integrity could not be established with a complete SHA-256; it will not be treated as unchanged.`);
 
     const description = field(fm.data, 'description');
     const hooks = field(fm.data, 'hooks');
@@ -175,7 +213,7 @@ export async function scanSkills(args, { log = () => {} } = {}) {
         model: typeof field(fm.data, 'model') === 'string' ? field(fm.data, 'model') : null, hooks: hooks && typeof hooks === 'object' ? Object.values(hooks).flat().length : 0,
         files: pkg ? pkg.files : 1, scripts: pkg ? pkg.scripts : 0, bytes: pkg ? pkg.bytes : Buffer.byteLength(text),
       },
-      integrity: { hash: integrity.hash, files: integrity.files.length > MAX_INTEGRITY_FILES ? [] : integrity.files, file_count: integrity.files.length },
+      integrity: { algorithm: 'sha256-stream-v1', complete: integrity.complete, hash: integrity.hash, files: integrity.files.length > MAX_INTEGRITY_FILES ? [] : integrity.files, file_count: integrity.files.length },
     };
     if (pkg?.source) rec.source = { root: item.dir ? `${fileShown.replace(/[^/]*$/, '').replace(/\/$/, '') || '.'}` : fileShown, files: pkg.source.files, analysed: pkg.source.analysed, tools: [], code: pkg.source.code };
     scanned[item.kind === 'skill' ? 'skills' : item.kind === 'agent' ? 'agents' : 'commands']++;
@@ -189,7 +227,16 @@ export async function scanSkills(args, { log = () => {} } = {}) {
   let compared = 0;
   for (const rec of records) {
     const prev = baseline.get(rec.key)?.skill;
+    if (!rec.integrity.complete || !rec.integrity.hash) {
+      g(`${rec.file}: integrity comparison was skipped because one or more files could not be hashed completely.`);
+      continue;
+    }
     if (!prev) { if (baseline.size) findings.add('skill.integrity.added', { app: rec.id, origin: 'app', artifact: rec.file, file: path.basename(rec.file), key: 'added', description: `${rec.skill.kind} "${rec.name}" (${rec.file}) was not in the previous scan.`, evidence: [rec.file] }); continue; }
+    const previousHashesComplete = prev.algorithm === 'sha256-stream-v1' && prev.complete !== false && !!prev.hash && !(prev.files || []).some(f => f.sha256 == null || f.sha256 === 'unreadable' || String(f.sha256).startsWith('big:'));
+    if (!previousHashesComplete) {
+      g(`${rec.file}: the previous integrity baseline used an incomplete file hash; this scan establishes a complete baseline, but cannot compare changes against that older baseline.`);
+      continue;
+    }
     compared++;
     if (prev.hash === rec.integrity.hash) continue;
     const before = new Map((prev.files || []).map(f => [f.path, f.sha256])), after = new Map(rec.integrity.files.map(f => [f.path, f.sha256]));
@@ -203,7 +250,7 @@ export async function scanSkills(args, { log = () => {} } = {}) {
       description: `${rec.skill.kind} "${rec.name}" (${rec.file}) is not what it was at the previous scan${parts.length ? ` (${parts.join('; ')})` : ''}. Review the change before using it again.`, evidence: parts.length ? parts : [`hash ${prev.hash.slice(0, 12)}… → ${rec.integrity.hash.slice(0, 12)}…`] });
   }
   const previousCount = baseline.size;
-  if (previousCount && !compared && records.length) notes.push('None of the skills of this scan was in the previous report, so none could be compared (a different set of folders was scanned).');
+  if (previousCount && !compared && records.length && !notes.some(n => /integrity baseline|integrity comparison was skipped/.test(n))) notes.push('None of the skills of this scan was in the previous report, so none could be compared (a different set of folders was scanned).');
   if (!baseline.size) notes.push('No previous scan of skills was found in this working directory, so changes to skills cannot be reported yet; the next scan will compare against this one.');
   if (!records.length) notes.push('No skill, agent or command was found. Use --path <dir> to point at a folder.');
   notes.push('Static scan: skills were read, not run, and nothing was fetched. Names are checked against a short curated list of well-known skills, not a registry.');
