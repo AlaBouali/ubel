@@ -95,6 +95,17 @@ export class GitHubClient {
   }
 }
 
+/**
+ * True when GitHub refused the call because the repository's PLAN does not offer the feature ("Upgrade to GitHub Pro or make this
+ * repository public to enable this feature", "... GitHub Team ...", "Advanced Security must be enabled ..."), as opposed to a token that
+ * lacks a permission or a rate limit. Nothing is wrong with the token then and nothing can be assessed: the feature does not exist here.
+ */
+export function planLimited(res) {
+  if (!res || (res.status !== 403 && res.status !== 404 && res.status !== 422)) return false;
+  if (res.rateLimited) return false;
+  return /upgrade to github|make this repository public|available (?:for|on|to|with) [^.]*(?:plan|public repositor|github (?:team|pro|enterprise))|requires? (?:github )?(?:advanced security|code security|secret protection)|(?:advanced|code) security (?:must be|is not) enabled|not available for (?:private|user-owned)/i.test(String(res.message || ''));
+}
+
 /** One readable reason for a failed call, for a "not assessed" line. */
 export function describe(res, what) {
   if (!res) return `${what}: no answer`;

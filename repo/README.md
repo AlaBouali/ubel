@@ -51,7 +51,7 @@ Rules the tool keeps:
   which must be `https://`; `http://` is accepted for `localhost` only). A redirect to another origin is not followed with the token.
 - The token is never written to a report, a log or an error message. Secret values that GitHub's secret-scanning API returns are not copied.
 - Use a **read-only** token. A fine-grained token with read access to the repository's *Metadata*, *Administration*, *Actions* and
-  *Secret scanning alerts* covers the checks; a classic token needs `repo`. The workflow's own `GITHUB_TOKEN` can read only part of these
+  *Secret scanning alerts*, *Dependabot alerts*, *Code scanning alerts* and *Webhooks* covers the checks; a classic token needs `repo`. The workflow's own `GITHUB_TOKEN` can read only part of these
   settings. Which permission each endpoint needs is decided by GitHub: a call it refuses makes that check **not assessed** with GitHub's own
   message, so you can see exactly what to add.
 - Calls per run are few (about a dozen, plus one or two per pinned action that carries a version comment); the number made and the remaining
@@ -59,6 +59,19 @@ Rules the tool keeps:
 
 The GitHub repository is taken from the `origin` remote (`--remote <name>` picks another, `--repo owner/name` overrides it). If the remote is
 not on `github.com`, pass `--api-url`.
+
+## Features your GitHub plan does not offer
+
+On a private repository of a free account GitHub refuses some calls with `403 Upgrade to GitHub Pro or make this repository public to enable
+this feature.` That is not a missing token permission and not an error of the scan: the feature does not exist for the repository, so it is
+**never** reported as *not assessed* (exit `3`). Instead:
+
+- **Branch protection and rulesets** — the plain branch record (`GET /branches/{branch}`) is not plan-gated and carries a `protected` flag, so the
+  scan asks that. `protected: false` is a verified result: `repo-gh-branch-unprotected` is reported as a finding (with the plan limit named and a
+  remediation that says so) and the checks that need a rule to exist (`…-no-reviews`, `…-force-push`, `…-no-status-checks`, `…-admins-bypass`,
+  `…-signed-commits`, `…-stale-approvals`) are *not applicable*. `protected: true` with rules GitHub will not show stays *not assessed*.
+- **Everything else** (environments, code scanning, secret scanning, push protection, …) — *not applicable*, with GitHub's message as the reason.
+- A `403` for any other reason (missing permission, rate limit) is still *not assessed*, so a refused call is never read as a clean result.
 
 ## OSV.dev: actions with known advisories
 
@@ -111,7 +124,9 @@ Every run writes `latest.repo.json` and `latest.repo.html` under `<working-dir>/
 `$HOME/.ubel/history/<asset_id>/`. The report's asset is the project folder, so it is the **same asset as the project's `ubel-npm`, `ubel-sast`
 … scans** (`asset_type: codebase`). Each finding names the file and line (`.github/workflows/ci.yml:42`), the job and step, and the fix; findings
 about git or GitHub objects use `git:…`, `github:<owner/repo>:…` or `repository:…` resources. Secrets that are found (embedded in a remote URL, in
-a workflow, in history) are shown masked, never in clear. The Diffs tab compares with the previous report of the same repository.
+a workflow, in history) are shown masked, never in clear. **The findings list contains findings only:** a check that passed is not listed as a
+finding (it still counts in the checks table, the coverage and the pass rate); a check that applies but could not be evaluated is listed as a
+low-severity coverage gap, so an incomplete scan is never mistaken for a clean one. The Diffs tab compares with the previous report of the same repository.
 
 ## Compliance mapping
 
@@ -139,6 +154,11 @@ onto CICD-SEC-3 / 8. This is best-effort guidance, not a certified assessment.
 | `repo-wf-persist-credentials` | low | Checkout keeps the GITHUB_TOKEN in the working copy |
 | `repo-wf-unsafe-commands` | high | Workflow uses disabled or deprecated workflow commands |
 | `repo-wf-hardcoded-secrets` | high | Credential written in a workflow file |
+| `repo-wf-secrets-in-script` | low | Secret is expanded directly inside a script |
+| `repo-wf-insecure-tls` | medium | Workflow turns off TLS certificate verification |
+| `repo-wf-privileged-cache` | medium | Privileged workflow uses a shared cache |
+| `repo-wf-artifact-poisoning` | high | workflow_run job downloads an artifact and then runs code |
+| `repo-wf-debug-logging` | low | Workflow switches on debug logging |
 
 ### Action supply chain (`actions`)
 
@@ -165,6 +185,14 @@ onto CICD-SEC-3 / 8. This is best-effort guidance, not a certified assessment.
 | `repo-git-dependency-updates` | low | No automated dependency or action updates |
 | `repo-git-security-policy` | low | No security policy (SECURITY.md) |
 | `repo-git-codeowners` | low | No CODEOWNERS file |
+| `repo-git-config-credentials` | high | Credential stored in the repository git configuration (`http.extraheader`, `insteadOf`, proxy) |
+| `repo-git-protocol-allow` | medium | Git allows risky transport protocols (`protocol.allow = always`) |
+| `repo-git-safe-directory` | medium | Git ownership check disabled with `safe.directory = *` |
+| `repo-git-active-hooks` | low | Repository has active (non-sample) git hooks |
+| `repo-git-history-sensitive-files` | medium | Secret-bearing file was committed in the past and is no longer tracked |
+| `repo-git-lockfile-missing` | medium | Dependency manifest has no committed lockfile |
+| `repo-git-tracked-binaries` | low | Compiled binary or package committed to the repository |
+| `repo-git-gitignore-missing` | low | No `.gitignore` file |
 
 ### GitHub settings (`github`) — need `--github-token`
 
@@ -185,6 +213,13 @@ onto CICD-SEC-3 / 8. This is best-effort guidance, not a certified assessment.
 | `repo-gh-secret-alerts-open` | high | Open secret-scanning alerts |
 | `repo-gh-environments-unprotected` | medium | Production-like environment has no required reviewers |
 | `repo-gh-deploy-keys-write` | medium | Deploy key with write access |
+| `repo-gh-branch-signed-commits` | low | Default branch does not require signed commits |
+| `repo-gh-branch-stale-approvals` | low | Approvals stay valid after new commits are pushed |
+| `repo-gh-sha-pinning-not-required` | low | Repository does not enforce SHA pinning of actions |
+| `repo-gh-private-vuln-reporting` | low | Private vulnerability reporting is disabled (public repositories) |
+| `repo-gh-dependabot-alerts-open` | high | Open critical or high Dependabot alerts (one finding per package) |
+| `repo-gh-code-scanning-alerts-open` | high | Open code-scanning alerts (one finding per rule) |
+| `repo-gh-webhooks-insecure` | medium | Webhook delivers over an insecure channel (no TLS verification, `http://`, no secret) |
 
 ## Limits worth knowing
 

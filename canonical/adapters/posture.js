@@ -6,7 +6,7 @@
 //
 // finding_id   failed check   sha256(check, component): the component is the offending resource (k8s: "<namespace>/<kind>/<name>"), or the audited
 //                             host / cluster when the check names no resource
-//              passed / not-assessed check   sha256("check", check, host / cluster) (common.js checkObservations)
+//              passed / not-assessed check   sha256("check", check, host / cluster) (common.js checkObservations); ubel-repo emits no passed-check observation
 // Every resource is an inventory entry under the audited host (vm), cluster (k8s) or repository (repo), and so is a finding with no resource: it is about the subject.
 // repo: a resource is "<file>[:<line>]" (a workflow, a tracked file) — the inventory entry is the FILE, the finding_id keeps the line — or a
 // prefixed object: "git:…" (configuration, history, signing), "github:<owner/repo>:…" (a setting on GitHub), "repository:…" (a missing file).
@@ -79,7 +79,9 @@ export function translate(p, opts, H) {
     }
   }
   // Passed / not-assessed checks (observations, appended after the findings so those keep their positions).
-  out.findings.push(...checkObservations(p.checks, { passType: (isK8s || isRepo) ? TYPES.MISCONFIG : TYPES.HARDENING, component_id: subject, component_name: subject, component_type: subjectType, resource: subject }));
+  // ubel-repo lists findings only: a passed check is not a finding there (it stays in policy.checks and the coverage stats). A check that
+  // applies but could not be evaluated is still listed as a coverage gap, so an incomplete scan is never read as a clean one.
+  out.findings.push(...checkObservations(isRepo ? arr(p.checks).filter((k) => k && k.status !== 'pass') : p.checks, { passType: (isK8s || isRepo) ? TYPES.MISCONFIG : TYPES.HARDENING, component_id: subject, component_name: subject, component_type: subjectType, resource: subject }));
   // The artifact a passed / not-assessed check is about: the audited host (vm) or the audited cluster / manifest set (k8s). Findings of a failed
   // check point at the offending resource instead; these observations have no resource, so they point at the subject, which is listed here.
   const assessed = p.coverage?.status === 'partial' ? 'partially_assessed' : 'assessed';

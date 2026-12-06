@@ -74,6 +74,32 @@ const EXEC_KEYS = [
   { s: 'uploadpack', k: 'packobjectshook' },
 ];
 
+
+// ── lockfiles / binaries (helpers of the rules below) ──────────────────────
+
+const readText = (ctx, rel, bytes = 262144) => { try { const fd = fs.openSync(path.join(ctx.root, rel), 'r'); try { const b = Buffer.alloc(bytes); const n = fs.readSync(fd, b, 0, bytes, 0); return b.subarray(0, n).toString('utf8'); } finally { fs.closeSync(fd); } } catch { return null; } };
+const dirOf = (rel) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
+const joinRel = (d, n) => (d ? `${d}/${n}` : n);
+
+/** manifest file name → { lock: [names that satisfy it], when?(text) → is a lockfile expected, severity } */
+const LOCKS = [
+  { name: 'package.json', lock: ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb'], severity: 'medium',
+    when: (t) => { try { const j = JSON.parse(t); return ['dependencies', 'devDependencies', 'optionalDependencies'].some((k) => j && j[k] && Object.keys(j[k]).length); } catch { return true; } } },
+  { name: 'Pipfile', lock: ['Pipfile.lock'], severity: 'medium' },
+  { name: 'pyproject.toml', lock: ['poetry.lock', 'uv.lock', 'pdm.lock'], severity: 'medium', when: (t) => /^\s*\[tool\.(?:poetry|uv|pdm)\b/m.test(t) },
+  { name: 'Gemfile', lock: ['Gemfile.lock'], severity: 'medium' },
+  { name: 'composer.json', lock: ['composer.lock'], severity: 'medium', when: (t) => { try { const j = JSON.parse(t); return !!((j.require && Object.keys(j.require).filter((k) => k !== 'php' && !k.startsWith('ext-')).length) || (j['require-dev'] && Object.keys(j['require-dev']).length)); } catch { return true; } } },
+  { name: 'Cargo.toml', lock: ['Cargo.lock'], severity: 'low', when: (t) => /^\s*\[(?:dev-|build-)?dependencies\b/m.test(t) },
+  { name: 'pubspec.yaml', lock: ['pubspec.lock'], severity: 'low', when: (t) => /^dependencies\s*:/m.test(t) },
+  { name: 'Package.swift', lock: ['Package.resolved'], severity: 'low', when: (t) => /\.package\s*\(/.test(t) },
+];
+
+const BINARY_EXT = /\.(?:exe|dll|so|dylib|a|lib|jar|war|ear|msi|dmg|pkg|deb|rpm|apk|ipa|aar|node|wasm|bin)$/i;
+const BINARY_OK = /(?:^|\/)(?:gradle\/wrapper\/gradle-wrapper\.jar|\.mvn\/wrapper\/maven-wrapper\.jar)$/i;
+const BINARY_SKIP = /(?:^|\/)(?:node_modules|vendor|third[_-]?party|testdata|__fixtures__|fixtures?|tests?\/data)\//i;
+
+const HOOK_NAMES = new Set(['applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre-commit', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'pre-rebase', 'post-checkout', 'post-merge', 'pre-push', 'pre-receive', 'update', 'proc-receive', 'post-receive', 'post-update', 'reference-transaction', 'push-to-checkout', 'pre-auto-gc', 'post-rewrite', 'sendemail-validate', 'fsmonitor-watchman', 'p4-changelist', 'p4-prepare-changelist', 'p4-post-changelist', 'p4-pre-submit', 'post-index-change']);
+
 export default [
   rule({
     id: 'repo-git-remote-credentials', area: 'git', severity: 'high',
@@ -269,6 +295,163 @@ export default [
     evaluate(ctx) {
       if (['CODEOWNERS', '.github/CODEOWNERS', 'docs/CODEOWNERS'].some((f) => ctx.exists(f))) return [];
       return [{ resource: 'repository:CODEOWNERS', detail: 'Looked in the root, .github/ and docs/.' }];
+    },
+  }),
+
+  rule({
+    id: 'repo-git-config-credentials', area: 'git', severity: 'high',
+    title: 'Credential stored in the repository git configuration',
+    description: 'A setting in .git/config holds a secret in clear text: an Authorization header (http.extraheader), a URL rewrite (url.<base>.insteadOf) or a proxy that carries a password or token. It is read by every git command, copied with the repository folder and left behind by CI checkouts that persist credentials.',
+    remediation: 'Revoke the credential, remove the entry (git config --local --unset-all <key>) and authenticate with a credential helper, an SSH key or the pipeline\'s own token. In CI, use persist-credentials: false on checkout.',
+    evaluate(ctx) {
+      const g = needRepo(ctx); if (g) return g;
+      const out = [];
+      const add = (e, what) => out.push({ resource: `git:config:${e.section}${e.subsection ? `.${maskUrl(e.subsection)}` : ''}.${e.key}`, severity: 'high', detail: `.git/config line ${e.line}: ${what}.` });
+      for (const e of (ctx.config() || [])) {
+        if (e.section === 'http' && e.key === 'extraheader' && typeof e.value === 'string' && /^\s*(?:authorization|proxy-authorization|x-[\w-]*(?:token|key|auth)[\w-]*)\s*:/i.test(e.value)) add(e, `${e.subsection ? 'http.<url>.' : 'http.'}extraheader stores an ${e.value.split(':')[0].trim()} header (value not shown)`);
+        else if (e.section === 'url' && ['insteadof', 'pushinsteadof'].includes(e.key) && e.subsection && parseRemoteUrl(e.subsection).embeddedCredential) add(e, `url "${maskUrl(e.subsection)}" rewrites to a URL with an embedded ${parseRemoteUrl(e.subsection).credentialKind}`);
+        else if (e.section === 'url' && e.key === 'insteadof' && typeof e.value === 'string' && parseRemoteUrl(e.value).embeddedCredential) add(e, `a rewrite rule contains an embedded credential (${maskUrl(e.value)})`);
+        else if ((e.section === 'http' || e.section === 'https') && e.key === 'proxy' && typeof e.value === 'string' && parseRemoteUrl(e.value).password) add(e, `${e.section}.proxy has a password (${maskUrl(e.value)})`);
+        else if (e.section === 'credential' && e.key === 'helper' && typeof e.value === 'string' && /^!?.*\b(?:password|token)\s*=\s*\S{6,}/i.test(e.value)) add(e, 'the credential helper command line contains a password or token (value not shown)');
+      }
+      return out;
+    },
+  }),
+
+  rule({
+    id: 'repo-git-protocol-allow', area: 'git', severity: 'medium',
+    title: 'Git allows risky transport protocols',
+    description: 'protocol.allow (or protocol.<name>.allow) is "always" for a transport git normally restricts. The "ext" and "file" transports run a program or read a local path chosen by the URL, so a malicious submodule or remote URL becomes command execution or local file disclosure.',
+    remediation: 'Remove the setting (git config --local --unset protocol.allow) or set it to "user" / "never"; keep ext:: disabled and use https or ssh remotes only.',
+    evaluate(ctx) {
+      const g = needRepo(ctx); if (g) return g;
+      const out = [];
+      for (const e of (ctx.config() || [])) {
+        if (e.section !== 'protocol' || e.key !== 'allow' || String(e.value).toLowerCase() !== 'always') continue;
+        const name = e.subsection || 'every protocol';
+        out.push({ resource: `git:config:protocol${e.subsection ? `.${e.subsection}` : ''}.allow`, severity: ['ext', 'file'].includes(e.subsection) || !e.subsection ? 'high' : 'medium', detail: `.git/config line ${e.line} sets protocol allow = always for ${name}.` });
+      }
+      return out;
+    },
+  }),
+
+  rule({
+    id: 'repo-git-safe-directory', area: 'git', severity: 'medium',
+    title: 'Git ownership check disabled with safe.directory = *',
+    description: 'safe.directory = "*" tells git to trust repositories owned by any user, which switches off the protection against running a hostile repository\'s configuration, hooks and filters when the folder belongs to someone else (a shared server, a CI cache, an unpacked archive).',
+    remediation: 'Remove the wildcard (git config --unset-all safe.directory) and list only the specific folders you trust, or fix the folder\'s ownership.',
+    evaluate(ctx) {
+      const g = needRepo(ctx); if (g) return g;
+      return (ctx.config() || []).filter((e) => e.section === 'safe' && e.key === 'directory' && String(e.value).trim() === '*').map((e) => ({ resource: 'git:config:safe.directory', detail: `.git/config line ${e.line} sets safe.directory = *.` }));
+    },
+  }),
+
+  rule({
+    id: 'repo-git-active-hooks', area: 'git', severity: 'low',
+    title: 'Repository has active git hooks',
+    description: 'Executable (non-sample) hooks sit in .git/hooks. They run with your privileges on ordinary git operations (commit, checkout, merge, push) and are a classic way to persist code in a tampered clone; they are not versioned, so nobody reviews them.',
+    remediation: 'Check that you or your tooling installed each hook; delete the ones you do not recognise. Keep shared hooks in the repository (core.hooksPath = .githooks) and review them like code.',
+    evaluate(ctx) {
+      const g = needRepo(ctx); if (g) return g;
+      const dir = path.join(ctx.repo.commonDir, 'hooks');
+      let names; try { names = fs.readdirSync(dir); } catch { return []; }
+      const out = [];
+      for (const n of names.sort()) {
+        if (n.endsWith('.sample') || !HOOK_NAMES.has(n)) continue;
+        let st; try { st = fs.statSync(path.join(dir, n)); } catch { continue; }
+        if (!st.isFile() || process.platform !== 'win32' && !(st.mode & 0o111)) continue;   // git ignores a hook that is not executable
+        const head = (() => { try { const fd = fs.openSync(path.join(dir, n), 'r'); try { const b = Buffer.alloc(4096); return b.subarray(0, fs.readSync(fd, b, 0, 4096, 0)).toString('latin1'); } finally { fs.closeSync(fd); } } catch { return ''; } })();
+        if (/\bubel\b/i.test(head)) continue;   // installed by ubel itself
+        out.push({ resource: `git:hooks:${n}`, detail: `.git/hooks/${n} (${st.size} bytes) is executable${/^#!/.test(head) ? `, interpreter ${head.split('\n')[0].slice(2).trim().slice(0, 60)}` : ''}.` });
+      }
+      return out;
+    },
+  }),
+
+  rule({
+    id: 'repo-git-history-sensitive-files', area: 'git', severity: 'medium',
+    title: 'Secret-bearing file was committed in the past',
+    description: 'A file of a kind that normally holds credentials (an .env file, a private key, a key store, Terraform state, a credentials file) was added in an earlier commit and is no longer tracked. Deleting it did not remove it from history: every clone and fork still contains it.',
+    remediation: 'Treat what the file contained as exposed: revoke and rotate it. Then purge the file from history (git filter-repo --path <file> --invert-paths) if the repository is shared, and add it to .gitignore.',
+    cap: 100,
+    async evaluate(ctx) {
+      const g = needRepo(ctx); if (g) return g;
+      const maxCommits = Math.max(1, Math.min(Number(ctx.opts.maxCommits) || 500, 20000));
+      let tracked, raw;
+      try { tracked = new Set(await lsFiles(ctx, 'tracked', ['ls-files', '-z'])); } catch (e) { return gitFail(e); }
+      try { raw = await ctx.git(['-c', 'core.quotepath=false', 'log', '--all', `--max-count=${maxCommits}`, '--diff-filter=A', '--name-only', '--no-color', '--format=@@%h %cs', '--']); }
+      catch (e) { return /does not have any commits|unknown revision|bad default revision|ambiguous argument/i.test(e.message) ? na('the repository has no commits yet') : gitFail(e); }
+      const out = [], seen = new Set();
+      let commit = '', date = '';
+      for (const line of raw.split('\n')) {
+        if (line.startsWith('@@')) { [commit, date] = line.slice(2).split(' '); continue; }
+        const rel = line.trim();
+        if (!rel || seen.has(rel) || tracked.has(rel)) continue;
+        const p = sensitiveKind(rel);
+        if (!p || p.content) continue;   // a kind that needs the content to tell (.pem, .npmrc …) cannot be judged from a name alone
+        seen.add(rel);
+        out.push({ resource: `git:history:${commit}:${rel}`, detail: `${p.kind}, added in ${commit}${date ? ` on ${date}` : ''}, no longer tracked; scanned the latest ${maxCommits} commit(s)${ctx.isShallow() ? ', shallow clone' : ''}.` });
+        if (out.length >= 200) break;
+      }
+      return out;
+    },
+  }),
+
+  rule({
+    id: 'repo-git-lockfile-missing', area: 'git', severity: 'medium',
+    title: 'Dependency manifest has no committed lockfile',
+    description: 'A manifest declares dependencies but the repository does not commit the lockfile that pins them (or the lockfile is ignored by git). Every install then resolves "latest matching" versions again, so a newly published or hijacked release enters the build without any change in the repository, and scans of the repository cannot tell what actually ships.',
+    remediation: 'Generate the lockfile (npm install, poetry lock, bundle lock, composer update --lock …), commit it, make sure .gitignore does not exclude it, and install from it in CI (npm ci, pip install --require-hashes, bundle install --frozen …).',
+    cap: 100,
+    async evaluate(ctx) {
+      const g = needRepo(ctx); if (g) return g;
+      let files; try { files = await lsFiles(ctx, 'tracked', ['ls-files', '-z']); } catch (e) { return gitFail(e); }
+      const set = new Set(files);
+      const out = [];
+      for (const rel of files) {
+        if (/(?:^|\/)(?:node_modules|vendor|third[_-]?party|\.venv|venv)\//.test(rel)) continue;
+        const base = rel.split('/').pop();
+        const spec = LOCKS.find((l) => l.name === base);
+        if (!spec) continue;
+        const dir = dirOf(rel);
+        if (spec.lock.some((n) => set.has(joinRel(dir, n)))) continue;
+        if (spec.when) { const t = readText(ctx, rel); if (t === null || !spec.when(t)) continue; }
+        out.push({ resource: rel, severity: spec.severity, detail: `${rel} declares dependencies but none of ${spec.lock.slice(0, 4).join(' / ')}${spec.lock.length > 4 ? ' / …' : ''} is committed in ${dir || 'the repository root'}.` });
+      }
+      return out;
+    },
+  }),
+
+  rule({
+    id: 'repo-git-tracked-binaries', area: 'git', severity: 'low',
+    title: 'Compiled binary or package committed to the repository',
+    description: 'An executable, library or package archive (.exe, .dll, .so, .jar, .wasm …) is tracked in git. Its contents cannot be reviewed in a diff, it does not appear in any dependency scan, and it is a convenient place to hide a backdoor in a pull request.',
+    remediation: 'Build from source in CI or fetch the artifact from a registry with a pinned version and checksum; if a binary must be committed, document its origin, verify a checksum in the build and review changes to it explicitly (CODEOWNERS).',
+    cap: 50,
+    async evaluate(ctx) {
+      const g = needRepo(ctx); if (g) return g;
+      let files; try { files = await lsFiles(ctx, 'tracked', ['ls-files', '-z']); } catch (e) { return gitFail(e); }
+      const out = [];
+      for (const rel of files) {
+        if (!BINARY_EXT.test(rel) || BINARY_OK.test(rel) || BINARY_SKIP.test(rel)) continue;
+        let size = null; try { size = fs.statSync(path.join(ctx.root, rel)).size; } catch { /* deleted in the working tree */ }
+        out.push({ resource: rel, detail: `${rel.split('.').pop().toLowerCase()} file${size === null ? '' : ` of ${size >= 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`}`} is tracked.` });
+      }
+      return out;
+    },
+  }),
+
+  rule({
+    id: 'repo-git-gitignore-missing', area: 'git', severity: 'low',
+    title: 'No .gitignore file',
+    description: 'The repository has no .gitignore, so build output, local environment files, keys and editor files are one careless "git add ." away from being committed.',
+    remediation: 'Add a .gitignore that covers your language\'s build output and dependency folders and secret-bearing files (.env, *.pem, *.key, *.tfstate, credentials files).',
+    async evaluate(ctx) {
+      const g = needRepo(ctx); if (g) return g;
+      let files; try { files = await lsFiles(ctx, 'tracked', ['ls-files', '-z']); } catch (e) { return gitFail(e); }
+      if (!files.length) return na('the repository tracks no file yet');
+      if (ctx.exists('.gitignore') || files.some((f) => f === '.gitignore' || f.endsWith('/.gitignore'))) return [];
+      return [{ resource: 'repository:.gitignore', detail: `No .gitignore in the root or in any tracked folder (${files.length} tracked file(s)).` }];
     },
   }),
 ];

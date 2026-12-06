@@ -261,15 +261,18 @@ evaluated; never a pass, exit `3` unless `--allow-partial`):
 - **Local, no token, no network** — `.github/workflows` and composite actions (permissions, `pull_request_target` checkouts of pull-request code,
   `${{ }}` of untrusted input inside scripts and `GITHUB_ENV` writes, self-hosted runners for outsider-triggered workflows, `secrets: inherit`,
   `curl | sh`, unpinned actions and images, credentials in the files) and the git side (credentials in remote URLs, `http.sslVerify=false`,
-  command-running repository config, committed and unignored secret-bearing files, signatures, secrets in history, SECURITY.md, CODEOWNERS,
-  Dependabot / Renovate).
+  command-running repository config, credentials and risky settings in `.git/config`, active hooks, committed / unignored / historical
+  secret-bearing files, missing lockfiles, committed binaries, signatures, secrets in history, SECURITY.md, CODEOWNERS, `.gitignore`,
+  Dependabot / Renovate; workflow cache and artifact poisoning, TLS verification switched off, secrets expanded in scripts).
 - **OSV.dev** — each third-party action is looked up as `{ "package": { "name": "owner/repo", "ecosystem": "GitHub Actions" } }`; release tags,
   version comments of SHA pins and pinned commits are matched by OSV itself, and moving refs (branches, `v3`) are reported as *unresolved*
   rather than clean. Only action names, versions and commit hashes are sent; `--offline` skips it, `UBEL_OSV_ENDPOINT` points it at a mirror.
 - **GitHub settings, only with `--github-token`** — branch protection and rulesets, Actions defaults, secret scanning and push protection,
-  Dependabot alerts, environments, deploy keys, open secret-scanning alerts, and whether a SHA pin matches the release named in its comment.
-  Read-only GET requests; the token (`env:NAME`, `file:PATH` or literal) goes only to the API host and never into a report. Without it these checks
-  are *not applicable*; a call GitHub refuses is *not assessed* with GitHub's own reason.
+  Dependabot alerts, open Dependabot / code-scanning / secret-scanning alerts, webhooks, environments, deploy keys, signed-commit and stale-approval
+  rules, and whether a SHA pin matches the release named in its comment. A feature the GitHub plan does not offer (the "Upgrade to GitHub Pro"
+  403) is *not applicable*, and branch protection is confirmed through the branch's `protected` flag instead. Read-only GET requests; the token (`env:NAME`, `file:PATH` or literal) goes only to the API host and never into a report. Without it these checks
+  are *not applicable*; a call GitHub refuses (missing permission, rate limit) is *not assessed* with GitHub's own reason. The report's findings list
+  holds findings only — passed checks stay in the checks table and the pass rate.
 
 ```bash
 ubel-repo                                     # workflows + git posture + OSV.dev

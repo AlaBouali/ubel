@@ -6,7 +6,7 @@
 //                           so a refused call is never read as "nothing wrong".
 
 import { rule, na, unassessed } from './util.js';
-import { describe } from '../lib/github.js';
+import { describe, planLimited } from '../lib/github.js';
 
 const cache = new WeakMap();
 const once = (ctx, key, fn) => {
@@ -47,19 +47,56 @@ function protection(ctx) {
     const rulesRes = await call(ctx, `/rules/branches/${enc}`);
     const classic = classicRes.status === 200 ? { state: 'protected', body: classicRes.body }
       : classicRes.status === 404 && /not protected/i.test(classicRes.message || '') ? { state: 'none' }
+      : planLimited(classicRes) ? { state: 'unavailable', reason: classicRes.message }
       : { state: 'unknown', reason: describe(classicRes, `classic branch protection of ${branch}`) };
     const rules = rulesRes.status === 200 && Array.isArray(rulesRes.body) ? { state: 'known', list: rulesRes.body }
+      : planLimited(rulesRes) ? { state: 'unavailable', reason: rulesRes.message }
       : { state: 'unknown', reason: describe(rulesRes, `rulesets for ${branch}`) };
-    return { branch, classic, rules };
+    // Workaround for a plan limit: "Upgrade to GitHub Pro or make this repository public" is GitHub saying branch protection and rulesets are not
+    // offered for this repository. The plain branch record is not plan-gated and carries a `protected` flag, so ask it: false confirms there is no
+    // protection at all (a verified finding, not a skipped check); true means a rule exists whose details GitHub will not show.
+    let plan = false;
+    if (classic.state === 'unavailable' || rules.state === 'unavailable') {
+      plan = true;
+      const b = await call(ctx, `/branches/${enc}`);
+      if (b.status === 200 && b.body && typeof b.body.protected === 'boolean') {
+        if (b.body.protected === false) {
+          if (classic.state === 'unavailable') { classic.state = 'none'; classic.via = 'branch'; }
+          if (rules.state === 'unavailable') { rules.state = 'known'; rules.list = []; rules.via = 'branch'; }
+        } else {
+          const why = `the branch is protected, but GitHub does not show its rules for this plan (${classic.reason || rules.reason})`;
+          if (classic.state === 'unavailable') { classic.state = 'unknown'; classic.reason = why; }
+          if (rules.state === 'unavailable') { rules.state = 'unknown'; rules.reason = why; }
+        }
+      }
+    }
+    return { branch, classic, rules, plan };
   });
 }
 const ruleTypes = (p) => (p.rules.state === 'known' ? p.rules.list.map((r) => r.type) : []);
 const isProtected = (p) => p.classic.state === 'protected' || ruleTypes(p).length > 0;
+/** True when no protection applies AND that is certain: each source either says "none" / "empty" or is not offered by the plan. */
+const certainlyUnprotected = (p) => !isProtected(p) && ['none', 'unavailable'].includes(p.classic.state) && ['known', 'unavailable'].includes(p.rules.state);
+const viaBranch = (p) => p.classic.via === 'branch' || p.rules.via === 'branch';
 /** na() / unassessed() when the protection state cannot support a verdict about a detail, else null. */
 function needProtected(p) {
   if (isProtected(p)) return null;
-  if (p.classic.state === 'none' && p.rules.state === 'known') return na(`the default branch (${p.branch}) has no protection at all; see repo-gh-branch-unprotected`);
+  if (certainlyUnprotected(p)) return na(`the default branch (${p.branch}) has no protection at all${p.plan ? ' (and its GitHub plan does not offer it)' : ''}; see repo-gh-branch-unprotected`);
   return unassessed([p.classic.state === 'unknown' ? p.classic.reason : null, p.rules.state === 'unknown' ? p.rules.reason : null].filter(Boolean).join('; ') || 'branch protection could not be read');
+}
+
+/** A call GitHub refused: na() when the repository's plan simply does not offer the feature, otherwise "not assessed" with GitHub's own reason. */
+const refused = (r, what) => (planLimited(r) ? na(`${what}: not offered for this repository on its GitHub plan (${r.message})`) : unassessed(describe(r, what)));
+
+/** The security_and_analysis record: { sa } when present; na() when the token is an administrator but GitHub still omits it (the plan has no such feature); else "not assessed". */
+async function securitySettings(ctx, key) {
+  const info = await ctx.repoInfo();
+  const sa = info.body && info.body.security_and_analysis;
+  if (sa && sa[key]) return { sa };
+  const admin = info.body && info.body.permissions && info.body.permissions.admin === true;
+  return { result: admin
+    ? na(`GitHub does not expose "${key}" for this repository although the token administers it: the feature is not offered on its plan`)
+    : unassessed('the repository record did not include security_and_analysis (the token needs Administration: read on the repository)') };
 }
 
 const base = { area: 'github' };
@@ -74,7 +111,10 @@ export default [
       const g = await gate(ctx); if (g) return g;
       const p = await protection(ctx);
       if (isProtected(p)) return [];
-      if (p.classic.state === 'none' && p.rules.state === 'known') return [{ resource: res(ctx, `branch/${p.branch}`), detail: `No protection rule and no ruleset applies to "${p.branch}".` }];
+      if (certainlyUnprotected(p)) {
+        const plan = p.plan;
+        return [{ resource: res(ctx, `branch/${p.branch}`), detail: `No protection rule and no ruleset applies to "${p.branch}"${plan ? ` (GitHub reports protected: false for the branch, and does not offer branch protection or rulesets for this repository on its current plan)` : ''}.`, ...(plan ? { remediation: 'Branch protection and rulesets are not available for this repository on its current GitHub plan: make the repository public, move it to a plan that includes them (GitHub Pro / Team / Enterprise), or enforce review and checks outside GitHub (for example a server-side hook on a self-hosted remote).' } : {}) }];
+      }
       return unassessed([p.classic.state === 'unknown' ? p.classic.reason : null, p.rules.state === 'unknown' ? p.rules.reason : null].filter(Boolean).join('; '));
     },
   }),
@@ -157,7 +197,7 @@ export default [
     async evaluate(ctx) {
       const g = await gate(ctx); if (g) return g;
       const r = await once(ctx, 'wfperms', () => call(ctx, '/actions/permissions/workflow'));
-      if (r.status !== 200) return r.status === 404 ? na('GitHub Actions is not enabled for this repository') : unassessed(describe(r, 'Actions workflow permissions (needs Administration: read)'));
+      if (r.status !== 200) return r.status === 404 ? na('GitHub Actions is not enabled for this repository') : refused(r, 'Actions workflow permissions (needs Administration: read)');
       return r.body.default_workflow_permissions === 'write' ? [{ resource: res(ctx, 'actions-token-defaults'), detail: 'default_workflow_permissions is "write".' }] : [];
     },
   }),
@@ -170,7 +210,7 @@ export default [
     async evaluate(ctx) {
       const g = await gate(ctx); if (g) return g;
       const r = await once(ctx, 'wfperms', () => call(ctx, '/actions/permissions/workflow'));
-      if (r.status !== 200) return r.status === 404 ? na('GitHub Actions is not enabled for this repository') : unassessed(describe(r, 'Actions workflow permissions (needs Administration: read)'));
+      if (r.status !== 200) return r.status === 404 ? na('GitHub Actions is not enabled for this repository') : refused(r, 'Actions workflow permissions (needs Administration: read)');
       return r.body.can_approve_pull_request_reviews === true ? [{ resource: res(ctx, 'actions-approve-prs'), detail: 'can_approve_pull_request_reviews is true.' }] : [];
     },
   }),
@@ -183,7 +223,7 @@ export default [
     async evaluate(ctx) {
       const g = await gate(ctx); if (g) return g;
       const r = await once(ctx, 'actperms', () => call(ctx, '/actions/permissions'));
-      if (r.status !== 200) return r.status === 404 ? na('GitHub Actions is not enabled for this repository') : unassessed(describe(r, 'Actions permissions (needs Administration: read)'));
+      if (r.status !== 200) return r.status === 404 ? na('GitHub Actions is not enabled for this repository') : refused(r, 'Actions permissions (needs Administration: read)');
       if (r.body.enabled === false) return na('GitHub Actions is disabled for this repository');
       return r.body.allowed_actions === 'all' ? [{ resource: res(ctx, 'allowed-actions'), detail: 'allowed_actions is "all".' }] : [];
     },
@@ -198,7 +238,7 @@ export default [
       const g = await gate(ctx); if (g) return g;
       const r = await call(ctx, '/actions/permissions/fork-pr-contributor-approval');
       if (r.status === 404) return na('this GitHub version or repository does not expose the fork pull-request approval setting');
-      if (r.status !== 200) return unassessed(describe(r, 'fork pull-request approval policy (needs Administration: read)'));
+      if (r.status !== 200) return refused(r, 'fork pull-request approval policy (needs Administration: read)');
       return r.body.approval_policy === 'first_time_contributors_new_to_github' ? [{ resource: res(ctx, 'fork-pr-approval'), detail: `approval_policy is "${r.body.approval_policy}".` }] : [];
     },
   }),
@@ -212,8 +252,7 @@ export default [
     remediation: 'Settings → Code security: enable secret scanning (free for public repositories; GitHub Secret Protection for private ones).',
     async evaluate(ctx) {
       const g = await gate(ctx); if (g) return g;
-      const sa = (await ctx.repoInfo()).body.security_and_analysis;
-      if (!sa || !sa.secret_scanning) return unassessed('the repository record did not include security_and_analysis (the token needs Administration: read on the repository)');
+      const { sa, result } = await securitySettings(ctx, 'secret_scanning'); if (result) return result;
       return sa.secret_scanning.status === 'disabled' ? [{ resource: res(ctx, 'secret-scanning'), detail: 'secret_scanning status is "disabled".' }] : [];
     },
   }),
@@ -225,8 +264,7 @@ export default [
     remediation: 'Enable "Push protection" under Settings → Code security so a push containing a supported secret is rejected at the source.',
     async evaluate(ctx) {
       const g = await gate(ctx); if (g) return g;
-      const sa = (await ctx.repoInfo()).body.security_and_analysis;
-      if (!sa || !sa.secret_scanning_push_protection) return unassessed('the repository record did not include security_and_analysis (the token needs Administration: read on the repository)');
+      const { sa, result } = await securitySettings(ctx, 'secret_scanning_push_protection'); if (result) return result;
       return sa.secret_scanning_push_protection.status === 'disabled' ? [{ resource: res(ctx, 'push-protection'), detail: 'secret_scanning_push_protection status is "disabled".' }] : [];
     },
   }),
@@ -241,7 +279,7 @@ export default [
       const r = await call(ctx, '/vulnerability-alerts');
       if (r.status === 204) return [];
       if (r.status === 404 && /disabled/i.test(String(r.message || ''))) return [{ resource: res(ctx, 'dependabot-alerts'), detail: 'vulnerability alerts are disabled.' }];
-      return unassessed(describe(r, 'Dependabot alerts status (needs Administration: read)'));
+      return refused(r, 'Dependabot alerts status (needs Administration: read)');
     },
   }),
 
@@ -254,7 +292,7 @@ export default [
       const g = await gate(ctx); if (g) return g;
       const r = await callAll(ctx, '/secret-scanning/alerts', { state: 'open' });
       if (r.status === 404) return na('secret scanning is not enabled for this repository, or its alerts are not visible to this token');
-      if (r.status !== 200 || !r.items) return unassessed(describe(r, 'secret-scanning alerts (needs Secret scanning alerts: read)'));
+      if (r.status !== 200 || !r.items) return refused(r, 'secret-scanning alerts (needs Secret scanning alerts: read)');
       if (!r.items.length) return [];
       const types = [...new Set(r.items.map((a) => a.secret_type_display_name || a.secret_type).filter(Boolean))];
       return [{ resource: res(ctx, 'secret-scanning-alerts'), detail: `${r.items.length}${r.truncated ? '+' : ''} open alert(s): ${types.slice(0, 5).join(', ')}${types.length > 5 ? ', …' : ''}.` }];
@@ -272,7 +310,7 @@ export default [
       const g = await gate(ctx); if (g) return g;
       const r = await call(ctx, '/environments');
       if (r.status === 404) return na('deployment environments are not available for this repository');
-      if (r.status !== 200) return unassessed(describe(r, 'environments'));
+      if (r.status !== 200) return refused(r, 'environments');
       const out = [];
       for (const e of (r.body && r.body.environments) || []) {
         if (!/prod|live|release|deploy/i.test(e.name || '')) continue;
@@ -291,8 +329,159 @@ export default [
     async evaluate(ctx) {
       const g = await gate(ctx); if (g) return g;
       const r = await callAll(ctx, '/keys');
-      if (r.status !== 200 || !r.items) return unassessed(describe(r, 'deploy keys (needs Administration: read)'));
+      if (r.status !== 200 || !r.items) return refused(r, 'deploy keys (needs Administration: read)');
       return r.items.filter((k) => k.read_only === false).map((k) => ({ resource: res(ctx, `deploy-key/${k.id}`), detail: `Key "${k.title || k.id}" (added ${String(k.created_at || '').slice(0, 10) || 'unknown'}${k.last_used ? `, last used ${String(k.last_used).slice(0, 10)}` : ''}) can write.` }));
+    },
+  }),
+
+  // ── more branch rules ────────────────────────────────────────────────────
+
+  rule({
+    ...base, id: 'repo-gh-branch-signed-commits', severity: 'low',
+    title: 'Default branch does not require signed commits',
+    description: 'Commits that reach the default branch need not carry a verified signature, so a commit can be made to look like it came from a maintainer by anyone who can push (or whose token is stolen).',
+    remediation: 'Require signed commits in the branch protection rule or ruleset ("Require signed commits") and have contributors sign with a GPG, SSH or S/MIME key.',
+    async evaluate(ctx) {
+      const g = await gate(ctx); if (g) return g;
+      const p = await protection(ctx); const n = needProtected(p); if (n) return n;
+      if (p.rules.state === 'unknown' || p.classic.state === 'unknown') return unassessed([p.classic.reason, p.rules.reason].filter(Boolean).join('; '));
+      const classic = p.classic.state === 'protected' && p.classic.body.required_signatures && p.classic.body.required_signatures.enabled === true;
+      if (classic || ruleTypes(p).includes('required_signatures')) return [];
+      return [{ resource: res(ctx, `branch/${p.branch}:signed-commits`), detail: `"${p.branch}" is protected but does not require signed commits.` }];
+    },
+  }),
+
+  rule({
+    ...base, id: 'repo-gh-branch-stale-approvals', severity: 'low',
+    title: 'Approvals stay valid after new commits are pushed',
+    description: 'Approving reviews are not dismissed when new commits are pushed to the pull request, so a change can be approved while harmless and then altered before it is merged.',
+    remediation: 'Turn on "Dismiss stale pull request approvals when new commits are pushed" (or the ruleset option) and consider "Require approval of the most recent reviewable push".',
+    async evaluate(ctx) {
+      const g = await gate(ctx); if (g) return g;
+      const p = await protection(ctx); const n = needProtected(p); if (n) return n;
+      if (p.rules.state === 'unknown' || p.classic.state === 'unknown') return unassessed([p.classic.reason, p.rules.reason].filter(Boolean).join('; '));
+      const cr = p.classic.state === 'protected' ? p.classic.body.required_pull_request_reviews : null;
+      const pr = p.rules.state === 'known' ? p.rules.list.filter((r) => r.type === 'pull_request') : [];
+      if (!cr && !pr.length) return na(`"${p.branch}" requires no pull request; see repo-gh-branch-no-reviews`);
+      const dismisses = (cr && cr.dismiss_stale_reviews === true) || pr.some((r) => (r.parameters || {}).dismiss_stale_reviews_on_push === true);
+      return dismisses ? [] : [{ resource: res(ctx, `branch/${p.branch}:stale-approvals`), detail: `"${p.branch}" requires reviews but does not dismiss approvals when new commits are pushed.` }];
+    },
+  }),
+
+  // ── more Actions / security settings ─────────────────────────────────────
+
+  rule({
+    ...base, id: 'repo-gh-sha-pinning-not-required', severity: 'low',
+    title: 'Repository does not enforce SHA pinning of actions',
+    description: 'GitHub can refuse to run any workflow whose actions are not pinned to a full commit SHA, but this repository does not turn that on, so one unpinned "uses:" added in a pull request is enough to run a movable tag with the workflow\'s secrets.',
+    remediation: 'Settings → Actions → General → "Require actions to be pinned to a full-length commit SHA" (organisation policy, or the repository setting where offered).',
+    async evaluate(ctx) {
+      const g = await gate(ctx); if (g) return g;
+      if (!ctx.osvUses().length) return na('the workflows use no third-party action');
+      const r = await once(ctx, 'actperms', () => call(ctx, '/actions/permissions'));
+      if (r.status !== 200) return r.status === 404 ? na('GitHub Actions is not enabled for this repository') : refused(r, 'Actions permissions (needs Administration: read)');
+      if (r.body.enabled === false) return na('GitHub Actions is disabled for this repository');
+      if (typeof r.body.sha_pinning_required !== 'boolean') return na('this GitHub version does not expose the SHA-pinning policy');
+      return r.body.sha_pinning_required ? [] : [{ resource: res(ctx, 'sha-pinning-required'), detail: 'sha_pinning_required is false.' }];
+    },
+  }),
+
+  rule({
+    ...base, id: 'repo-gh-private-vuln-reporting', severity: 'low',
+    title: 'Private vulnerability reporting is disabled',
+    description: 'A public repository without private vulnerability reporting gives a researcher no confidential way to report a flaw from GitHub, so they may open a public issue or disclose it elsewhere.',
+    remediation: 'Settings → Code security → "Private vulnerability reporting": enable it (and keep a SECURITY.md that says how reports are handled).',
+    async evaluate(ctx) {
+      const g = await gate(ctx); if (g) return g;
+      const info = await ctx.repoInfo();
+      if (info.body && (info.body.private === true || info.body.visibility === 'private' || info.body.visibility === 'internal')) return na('the repository is not public: nobody outside the organisation can report to it');
+      if (info.body && info.body.archived) return na('the repository is archived');
+      const r = await call(ctx, '/private-vulnerability-reporting');
+      if (r.status === 404) return na('this GitHub version does not offer private vulnerability reporting');
+      if (r.status !== 200 || !r.body) return refused(r, 'private vulnerability reporting status');
+      return r.body.enabled === false ? [{ resource: res(ctx, 'private-vulnerability-reporting'), detail: `Disabled${ctx.exists('SECURITY.md') || ctx.exists('.github/SECURITY.md') ? ' (a SECURITY.md exists)' : ' and there is no SECURITY.md either'}.` }] : [];
+    },
+  }),
+
+  rule({
+    ...base, id: 'repo-gh-dependabot-alerts-open', severity: 'high',
+    title: 'Open critical or high Dependabot alerts',
+    description: 'GitHub has matched dependencies of this repository against published advisories and the alerts are still open: a known-vulnerable (or malicious) package version is in use and nobody has fixed or dismissed it.',
+    remediation: 'Update each package to the patched version listed (Dependabot security updates can open the pull request), or dismiss the alert with a reason if the code path is not used.',
+    cap: 100,
+    async evaluate(ctx) {
+      const g = await gate(ctx); if (g) return g;
+      const r = await callAll(ctx, '/dependabot/alerts', { state: 'open' });
+      if (r.status === 404) return na('Dependabot alerts are not enabled for this repository, or are not visible to this token');
+      if (r.status !== 200 || !r.items) return refused(r, 'Dependabot alerts (needs Dependabot alerts: read)');
+      const RANK = { critical: 0, high: 1, medium: 2, low: 3 };
+      const by = new Map();
+      for (const a of r.items) {
+        const sev = String((a.security_advisory && a.security_advisory.severity) || (a.security_vulnerability && a.security_vulnerability.severity) || '').toLowerCase();
+        if (sev !== 'critical' && sev !== 'high') continue;
+        const pkg = (a.dependency && a.dependency.package) || (a.security_vulnerability && a.security_vulnerability.package) || {};
+        const key = `${pkg.ecosystem || 'unknown'}/${pkg.name || 'unknown'}`;
+        const e = by.get(key) || { sev, ids: [], patched: new Set(), manifest: (a.dependency && a.dependency.manifest_path) || null };
+        if ((RANK[sev] ?? 9) < (RANK[e.sev] ?? 9)) e.sev = sev;
+        e.ids.push((a.security_advisory && a.security_advisory.ghsa_id) || `#${a.number}`);
+        const fixed = a.security_vulnerability && a.security_vulnerability.first_patched_version && a.security_vulnerability.first_patched_version.identifier;
+        if (fixed) e.patched.add(fixed);
+        by.set(key, e);
+      }
+      return [...by.entries()].map(([key, e]) => ({ resource: res(ctx, `dependabot/${key}`), severity: e.sev, detail: `${e.ids.length} open ${e.sev === 'critical' ? 'critical/high' : 'high'} alert(s) (${e.ids.slice(0, 4).join(', ')}${e.ids.length > 4 ? ', …' : ''})${e.manifest ? ` in ${e.manifest}` : ''}${e.patched.size ? `; patched in ${[...e.patched].slice(0, 3).join(', ')}` : '; no patched version listed'}.` }));
+    },
+  }),
+
+  rule({
+    ...base, id: 'repo-gh-code-scanning-alerts-open', severity: 'high',
+    title: 'Open code-scanning alerts',
+    description: 'GitHub code scanning (CodeQL or an uploaded SARIF report) has findings on the default branch that are still open: a weakness the scanner is confident enough about to report is in the code and nobody has fixed or dismissed it.',
+    remediation: 'Fix each alert (the alert page shows the data flow and a suggested fix) or dismiss it with a reason; require the code-scanning check to pass before merging.',
+    cap: 100,
+    async evaluate(ctx) {
+      const g = await gate(ctx); if (g) return g;
+      const r = await callAll(ctx, '/code-scanning/alerts', { state: 'open' });
+      if (r.status === 404) return na('code scanning is not set up for this repository (no analysis uploaded), or its alerts are not visible to this token');
+      if (r.status !== 200 || !r.items) return refused(r, 'code-scanning alerts (needs Code scanning alerts: read)');
+      const MAP = { critical: 'critical', high: 'high', medium: 'medium', low: 'low' };
+      const by = new Map();
+      for (const a of r.items) {
+        const rule = a.rule || {};
+        const sev = MAP[String(rule.security_severity_level || '').toLowerCase()] || ({ error: 'medium', warning: 'low', note: 'info' })[String(rule.severity || '').toLowerCase()] || 'low';
+        const key = rule.id || `alert-${a.number}`;
+        const e = by.get(key) || { sev, desc: rule.description || rule.name || key, n: 0, files: new Set(), tool: (a.tool && a.tool.name) || '' };
+        e.n++;
+        const f = a.most_recent_instance && a.most_recent_instance.location && a.most_recent_instance.location.path;
+        if (f) e.files.add(f);
+        by.set(key, e);
+      }
+      return [...by.entries()].map(([key, e]) => ({ resource: res(ctx, `code-scanning/${key}`), severity: e.sev, detail: `${e.n} open alert(s) for "${e.desc}"${e.tool ? ` (${e.tool})` : ''}${e.files.size ? ` in ${[...e.files].slice(0, 3).join(', ')}${e.files.size > 3 ? ', …' : ''}` : ''}.` }));
+    },
+  }),
+
+  rule({
+    ...base, id: 'repo-gh-webhooks-insecure', severity: 'medium',
+    title: 'Webhook delivers over an insecure channel',
+    description: 'A repository webhook is sent without TLS verification (insecure_ssl) or over plain http://, so the payload (commit metadata, and for some events secrets-adjacent data) can be read or forged on the way; a hook without a secret cannot prove that a delivery really came from GitHub.',
+    remediation: 'Point the webhook at an https:// URL with a valid certificate, set "SSL verification" to enabled and configure a secret that the receiver checks (X-Hub-Signature-256).',
+    cap: 50,
+    async evaluate(ctx) {
+      const g = await gate(ctx); if (g) return g;
+      const r = await callAll(ctx, '/hooks');
+      if (r.status === 404) return na('no webhook information is visible to this token');
+      if (r.status !== 200 || !r.items) return refused(r, 'webhooks (needs Webhooks: read)');
+      const out = [];
+      for (const h of r.items) {
+        const c = h.config || {};
+        let origin = 'unknown host', http = false;
+        try { const u = new URL(String(c.url || '')); origin = u.origin; http = u.protocol === 'http:'; } catch { /* no URL */ }   // only the origin: a hook URL may carry a token
+        const insecure = String(c.insecure_ssl) === '1' || c.insecure_ssl === 1 || c.insecure_ssl === true;
+        const noSecret = c.url && !c.secret && !http && !insecure;
+        if (!insecure && !http && !noSecret) continue;
+        if (h.active === false) continue;
+        out.push({ resource: res(ctx, `webhook/${h.id}`), severity: insecure || http ? 'medium' : 'low', detail: `Webhook ${h.name || h.id} to ${origin}: ${[insecure ? 'TLS verification is disabled (insecure_ssl)' : null, http ? 'plain http://' : null, noSecret ? 'no secret is configured' : null].filter(Boolean).join('; ')}.` });
+      }
+      return out;
     },
   }),
 ];

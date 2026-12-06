@@ -295,4 +295,136 @@ export default [
       return overWorkflows(ctx, out);
     },
   }),
+
+  rule({
+    id: 'repo-wf-secrets-in-script', area: 'workflows', severity: 'low',
+    title: 'Secret is expanded directly inside a script',
+    description: 'A ${{ secrets.NAME }} expression is pasted into a run: script or github-script text. The value becomes part of the script before it runs, so it is not masked reliably when it contains quotes, newlines or an encoding of itself, shows up in the shell\'s trace and process arguments, and a value with shell metacharacters changes what the script does.',
+    remediation: 'Pass the secret through the step\'s env: (env: API_KEY: ${{ secrets.API_KEY }}) and read it as "$API_KEY" (process.env.API_KEY in github-script) instead of expanding it in the script text.',
+    cap: 100,
+    evaluate(ctx) {
+      const g = noWorkflows(ctx); if (g) return g;
+      const out = [];
+      for (const m of ctx.models()) {
+        let from = 1;
+        for (const j of m.jobs) for (const s of j.steps) for (const sc of scriptsOf(s)) {
+          const hits = expressionsIn(sc.text).filter((e) => /(?:^|[^\w.])secrets\.(?!GITHUB_TOKEN\b)[\w-]+/i.test(e.expr) || /(?:^|[^\w.])secrets\[/.test(e.expr));
+          if (!hits.length) continue;
+          const line = m.file.find(hits[0].whole, from); from = line || from;
+          const echoed = sc.text.split('\n').some((l) => /\b(?:echo|printf|Write-Host|Write-Output|console\.log)\b/.test(l) && /\$\{\{\s*secrets\./i.test(l));
+          out.push({ resource: where(m.file.rel, line), severity: echoed ? 'medium' : 'low', detail: `Job "${j.id}", step "${stepLabel(s)}" (${sc.kind}): ${[...new Set(hits.map((h) => '${{ ' + h.expr + ' }}'))].slice(0, 4).join(', ')}${echoed ? ' — and a line that prints it' : ''}.` });
+        }
+      }
+      return overWorkflows(ctx, out);
+    },
+  }),
+
+  rule({
+    id: 'repo-wf-insecure-tls', area: 'workflows', severity: 'medium',
+    title: 'Workflow turns off TLS certificate verification',
+    description: 'A step downloads or installs with certificate checking disabled (curl -k, wget --no-check-certificate, NODE_TLS_REJECT_UNAUTHORIZED=0, GIT_SSL_NO_VERIFY, pip --trusted-host, strict-ssl false …). Anyone on the network path between the runner and the server can substitute what is fetched, and the job runs it with its token and secrets.',
+    remediation: 'Remove the flag and trust the right CA instead (SSL_CERT_FILE, NODE_EXTRA_CA_CERTS, git config http.sslCAInfo). If an internal server has a bad certificate, fix the certificate.',
+    cap: 100,
+    evaluate(ctx) {
+      const g = noWorkflows(ctx); if (g) return g;
+      const out = [];
+      const RUN = [
+        [/\bcurl\b[^\n|;&]*\s(?:-[A-Za-z]*k[A-Za-z]*|--insecure)(?=\s|$)/, 'curl --insecure / -k'],
+        [/\bwget\b[^\n|;&]*--no-check-certificate\b/, 'wget --no-check-certificate'],
+        [/\bgit\b[^\n]*\bhttp\.sslVerify(?:\s+|=)false\b/i, 'git http.sslVerify false'],
+        [/\b(?:pip3?|python3? -m pip|uv pip)\b[^\n]*--trusted-host\b/, 'pip --trusted-host'],
+        [/\b(?:npm|yarn|pnpm)\b[^\n]*\bstrict-ssl(?:\s+|=)false\b/i, 'strict-ssl false'],
+        [/\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["']?0\b/, 'NODE_TLS_REJECT_UNAUTHORIZED=0'],
+        [/\bGIT_SSL_NO_VERIFY\s*=\s*["']?(?:1|true)\b/i, 'GIT_SSL_NO_VERIFY'],
+        [/\bPYTHONHTTPSVERIFY\s*=\s*["']?0\b/, 'PYTHONHTTPSVERIFY=0'],
+        [/-SkipCertificateCheck\b/, 'PowerShell -SkipCertificateCheck'],
+      ];
+      const ENV = [['NODE_TLS_REJECT_UNAUTHORIZED', (v) => String(v).trim() === '0'], ['GIT_SSL_NO_VERIFY', (v) => /^(?:1|true)$/i.test(String(v).trim())], ['PYTHONHTTPSVERIFY', (v) => String(v).trim() === '0']];
+      for (const m of ctx.models()) {
+        let from = 1;
+        for (const j of m.jobs) for (const s of j.steps) {
+          const reasons = [];
+          if (s.run) for (const [re, label] of RUN) if (re.test(s.run)) reasons.push(label);
+          for (const e of [m.env, j.env, s.env]) for (const [k, bad] of ENV) if (isObj(e) && k in e && bad(e[k])) reasons.push(`${k} set`);
+          if (!reasons.length) continue;
+          const line = m.file.findLine((l) => RUN.some(([re]) => re.test(l)) || ENV.some(([k]) => l.includes(k)), from) || m.file.find(stepLabel(s), from); from = line ? line + 1 : from;
+          out.push({ resource: where(m.file.rel, line), detail: `Job "${j.id}", step "${stepLabel(s)}": ${[...new Set(reasons)].join(', ')}.` });
+        }
+      }
+      const seen = new Set();
+      return overWorkflows(ctx, out.filter((v) => (seen.has(v.resource + v.detail) ? false : seen.add(v.resource + v.detail))));
+    },
+  }),
+
+  rule({
+    id: 'repo-wf-privileged-cache', area: 'workflows', severity: 'medium',
+    title: 'Privileged workflow uses a shared cache',
+    description: 'A workflow started by pull_request_target or workflow_run restores or saves a cache (actions/cache, or a setup action\'s cache option). Caches are shared across workflows of the repository: a pull request that can write an entry under a key the privileged workflow restores (cache poisoning) gets its files executed with the privileged token and secrets.',
+    remediation: 'Do not use caches in workflows that run with secrets or a write token and process untrusted input. Restore caches only in unprivileged pull_request workflows, or scope the key to something the pull request cannot choose and never restore anything an untrusted run could have written.',
+    evaluate(ctx) {
+      const g = noWorkflows(ctx); if (g) return g;
+      const out = [];
+      for (const m of ctx.models()) {
+        const priv = m.triggers.filter((t) => PR_TRIGGERS.has(t));
+        if (!priv.length) continue;
+        let from = 1;
+        for (const j of m.jobs) for (const s of j.steps) {
+          if (!s.uses) continue;
+          const direct = /^actions\/cache(?:\/(?:restore|save))?@/i.test(s.uses);
+          const viaSetup = /^actions\/setup-[\w-]+@/i.test(s.uses) && s.with.cache !== undefined && String(s.with.cache).toLowerCase() !== 'false';
+          if (!direct && !viaSetup) continue;
+          const line = m.file.find(s.uses, from); from = line ? line + 1 : from;
+          out.push({ resource: where(m.file.rel, line), detail: `Job "${j.id}", step "${stepLabel(s)}": ${direct ? s.uses.split('@')[0] : `${s.uses.split('@')[0]} with cache: ${s.with.cache}`} in a workflow triggered by ${priv.join(' / ')}.` });
+        }
+      }
+      return overWorkflows(ctx, out);
+    },
+  }),
+
+  rule({
+    id: 'repo-wf-artifact-poisoning', area: 'workflows', severity: 'high',
+    title: 'workflow_run job downloads an artifact and then runs code',
+    description: 'A workflow_run workflow runs with the base repository\'s secrets and a write-capable token, but the artifact it downloads was produced by a run of the (possibly fork) pull request. A later run: step that executes, unpacks into a trusted path or sources anything from that artifact lets the pull request author run code with those secrets ("artifact poisoning").',
+    remediation: 'Treat the artifact as data only: read it with a fixed-format parser, validate every field and never execute, source or install from it. Keep the privileged job free of run steps that touch the artifact, or give it no secrets and read-only permissions.',
+    evaluate(ctx) {
+      const g = noWorkflows(ctx); if (g) return g;
+      const out = [];
+      const DL = /^(?:actions\/download-artifact|dawidd6\/action-download-artifact|dawidd6\/action-download-artifact|actions-cool\/[\w-]*download[\w-]*|nick-fields\/[\w-]*download[\w-]*)@/i;
+      for (const m of ctx.models()) {
+        if (m.kind !== 'workflow' || !m.triggers.includes('workflow_run')) continue;
+        let from = 1;
+        for (const j of m.jobs) {
+          let dl = null;
+          for (const s of j.steps) {
+            if (!dl && ((s.uses && DL.test(s.uses)) || (s.run && /\bgh\s+run\s+download\b/.test(s.run)))) { dl = s; continue; }
+            if (dl && s.run && s.run.trim()) {
+              const line = m.file.find(s.uses || (dl.run ? 'gh run download' : dl.uses), from); from = line ? line + 1 : from;
+              out.push({ resource: where(m.file.rel, line), detail: `Job "${j.id}": step "${stepLabel(dl)}" downloads an artifact of the triggering run, and step "${stepLabel(s)}" runs a script afterwards.` });
+              break;
+            }
+          }
+        }
+      }
+      return overWorkflows(ctx, out);
+    },
+  }),
+
+  rule({
+    id: 'repo-wf-debug-logging', area: 'workflows', severity: 'low',
+    title: 'Workflow switches on debug logging',
+    description: 'ACTIONS_STEP_DEBUG / ACTIONS_RUNNER_DEBUG (or RUNNER_DEBUG) set in the workflow make every step print its inputs, environment and internals into logs that anyone with read access (everyone, in a public repository) can open; values that were not registered as secrets are printed in clear.',
+    remediation: 'Remove the setting from the workflow file and enable debug logging only for a single re-run from the GitHub UI when you need it.',
+    evaluate(ctx) {
+      const g = noWorkflows(ctx); if (g) return g;
+      const out = [];
+      const KEYS = ['ACTIONS_STEP_DEBUG', 'ACTIONS_RUNNER_DEBUG', 'RUNNER_DEBUG'];
+      const on = (v) => /^(?:true|1)$/i.test(String(v).trim());
+      for (const m of ctx.models()) {
+        const envs = [['workflow', m.env], ...m.jobs.flatMap((j) => [[`job "${j.id}"`, j.env], ...j.steps.map((s) => [`step "${stepLabel(s)}"`, s.env])])];
+        for (const [label, env] of envs) for (const k of KEYS) if (isObj(env) && k in env && on(env[k])) out.push({ resource: where(m.file.rel, m.file.findLine((l) => l.includes(k)) || 0), detail: `${label} sets ${k}: ${env[k]}.` });
+      }
+      const seen = new Set();
+      return overWorkflows(ctx, out.filter((v) => (seen.has(v.resource + v.detail) ? false : seen.add(v.resource + v.detail))));
+    },
+  }),
 ];
