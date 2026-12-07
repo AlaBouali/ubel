@@ -11,13 +11,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { TOOL_VERSION } from '../../sca/info.js';
-import { buildZip } from '../../sca/zip_writer.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../../sca/report_naming.js';
 import { loadPreviousReport } from '../../cloud/lib/previous_report.js';
 import { Reporter, runRules, SEVERITY_RANK } from './engine.js';
 import { generateHtmlReport, buildReportPayload } from './html_report.js';
 
-import { writeCanonical, nativeBaseline } from '../../canonical/index.js';
+import { writeCanonical, writeBundle, nativeBaseline } from '../../canonical/index.js';
 const VALID_SEVERITIES = new Set(Object.keys(SEVERITY_RANK));
 
 class UsageError extends Error {}
@@ -207,7 +206,7 @@ async function writeReports(spec, reporter, meta, args, sameTarget) {
   // The module's own JSON / HTML are not written: the canonical JSON + HTML are the report (latest.<tag>.* and the zip's report.<tag>.*).
   const entries = [];
   entries.push(...await writeCanonical({ payload, tag, cli: spec.cli, cwd: workingDir, latestDir, fail_on: args.failOn, atomicWrite: atomicWriteFile, previous: prev }));
-  atomicWriteFile(zipPath, buildZip(entries));
+  await writeBundle({ zipPath, entries, atomicWrite: atomicWriteFile, cli: spec.cli });
   updateLatestReportZip(zipPath, tag);
   console.log(`\n[${spec.cli}] Timestamped bundle : ${zipPath}`);
   console.log(`[${spec.cli}] Latest reports      : ${latestDir}`);

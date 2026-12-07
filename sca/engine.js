@@ -14,7 +14,6 @@ import {getGitMetadata, getEditorVersion}         from "./git_info.js";
 import {filterFalsePositiveInfections} from "./filter_false_positive_infections.js";
 import { CycloneDXBuilder } from "./sbom_builder.js";
 import { SarifBuilder } from "./sarif_builder.js"
-import { buildZip } from "./zip_writer.js";
 import { redactionEnabled, redactPaths } from "./redact.js";
 import { reportTimestamp, reportFileName, scaReportTag, scaHistoryMode, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAsset, announceNewAsset, scaWritesSbom, scaWritesSarif } from "./report_naming.js";
 import { scanSecrets } from "./secrets.js";
@@ -65,7 +64,7 @@ const OSV_VULN_BASE  = `${OSV_API_BASE}/v1/vulns`;
 // isn't available at module level — we use Node's built-in synchronously:
 import { time } from "console";
 
-import { writeCanonical, nativeBaseline } from "../canonical/index.js";
+import { writeCanonical, writeBundle, nativeBaseline } from "../canonical/index.js";
 function safeJsonString(data, maxSizeMb = 100) {
   const json = JSON.stringify(data, null);
   if (json.length > maxSizeMb * 1024 * 1024) {
@@ -3352,12 +3351,14 @@ export class UbelEngineInstance {
       // Filed under the asset: history/<asset_id>/<timestamp>.<tag>.zip
       // (asset and historyMode were resolved above, before the report was built).
       // Canonical report (schema 0.2.0): translation of the payload above — written beside the other reports, silent on stdout.
-      const canonicalEntries = await writeCanonical({ payload: JSON.parse(jsonReportString), tag: reportTag, cli: (this.engine && this.engine !== TOOL_NAME) ? `ubel-${this.engine}` : `ubel-${String(reportTag).replace(/^licenses$/, "license")}`, cwd: projectRoot, latestDir, atomicWrite: atomicWriteFile, log: () => {}, sequences: sequencesByComponent, previous: loadPreviousReport(zipPath, reportTag) });
-      atomicWriteFile(zipPath, buildZip([
+      const scanCli = (this.engine && this.engine !== TOOL_NAME) ? `ubel-${this.engine}` : `ubel-${String(reportTag).replace(/^licenses$/, "license")}`;
+      const canonicalEntries = await writeCanonical({ payload: JSON.parse(jsonReportString), tag: reportTag, cli: scanCli, cwd: projectRoot, latestDir, atomicWrite: atomicWriteFile, log: () => {}, sequences: sequencesByComponent, previous: loadPreviousReport(zipPath, reportTag) });
+      // the zip is built in memory, written to the history folder, and sent to the console when `ubel-console join` saved credentials
+      await writeBundle({ zipPath, atomicWrite: atomicWriteFile, cli: scanCli, entries: [
         ...(writeSbom  ? [{ name: reportFileName("report", reportTag, "cdx.json"),   data: sbomString  }] : []),
         ...(writeSarif ? [{ name: reportFileName("report", reportTag, "sarif.json"), data: sarifString }] : []),
         ...canonicalEntries,
-      ]));
+      ] });
       // latest_reports/<asset_id>/latest.<tag>.zip always mirrors the newest zip.
       const latestZipPath = updateLatestReportZip(zipPath, reportTag);
 

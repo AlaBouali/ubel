@@ -28,10 +28,9 @@ import { Findings } from './lib/findings.js';
 import { SEVERITY_RANK, SEVERITIES } from './lib/rules.js';
 import { buildPayload, buildHtml, complianceForMobileFinding, isMisconfigurationFinding, isSecretFinding, isVulnerabilityFinding, flattenFindings } from './lib/report.js';
 import { loadPreviousReport } from '../cloud/lib/previous_report.js';
-import { buildZip } from '../sca/zip_writer.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../sca/report_naming.js';
 
-import { writeCanonical, restoreNative, nativeBaseline } from '../canonical/index.js';
+import { writeCanonical, writeBundle, restoreNative, nativeBaseline } from '../canonical/index.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 const TAG = 'mobile';
@@ -434,7 +433,7 @@ async function writeReports(meta, scan, notes, args) {
 
   // The module's own JSON / HTML are not written: the canonical JSON + HTML are the report (latest.<tag>.* and the zip's report.<tag>.*).
   const canonical = await writeCanonical({ payload, tag: TAG, cli: 'ubel-mobile', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous });
-  atomicWriteFile(zipPath, buildZip(canonical));
+  await writeBundle({ zipPath, entries: canonical, atomicWrite: atomicWriteFile, cli: 'ubel-mobile' });
   updateLatestReportZip(zipPath, TAG);
   console.log(`[ubel-mobile] Bundle      : ${zipPath}`);
   return payload;

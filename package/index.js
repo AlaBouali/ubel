@@ -22,10 +22,9 @@ import { buildPayload, buildHtml, flattenFindings } from '../mobile/lib/report.j
 import { parseFailOn, evaluateGate, diffReports, reportIdentity } from '../mobile/index.js';
 import { gap } from '../mobile/lib/coverage.js';
 import { loadPreviousReport } from '../cloud/lib/previous_report.js';
-import { buildZip } from '../sca/zip_writer.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../sca/report_naming.js';
 
-import { writeCanonical, restoreNative, nativeBaseline, observationDiffs } from '../canonical/index.js';
+import { writeCanonical, writeBundle, restoreNative, nativeBaseline, observationDiffs } from '../canonical/index.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 const TAG = 'package';
@@ -200,7 +199,7 @@ async function writeReports(meta, scan, notes, args) {
   if (payload.diffs?.enabled && previous?.report) { const o = observationDiffs(previous.report, payload, { cwd: workingDir, cli: 'ubel-package', live: true }); if (o) payload.diffs.observations = o; }
   // The module's own JSON / HTML are not written: the canonical JSON + HTML are the report (latest.<tag>.* and the zip's report.<tag>.*).
   const canonical = await writeCanonical({ payload, tag: TAG, cli: 'ubel-package', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous });
-  atomicWriteFile(zipPath, buildZip(canonical));
+  await writeBundle({ zipPath, entries: canonical, atomicWrite: atomicWriteFile, cli: 'ubel-package', log: args.quiet ? () => {} : undefined });
   updateLatestReportZip(zipPath, TAG);
   if (!args.quiet) {
     console.log(`[ubel-package] Bundle      : ${zipPath}`);

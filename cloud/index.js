@@ -5,7 +5,6 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { Reporter } from './lib/report.js';
 import { generateHtmlReport, buildReportPayload } from './lib/html_report.js';
 import { loadPreviousReport } from './lib/previous_report.js';
-import { buildZip } from '../sca/zip_writer.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../sca/report_naming.js';
 import { loadAwsCredentials, loadAwsRegionsFromEnv } from './auth/aws-creds.js';
 import { describeRegions } from './providers/aws/ec2.js';
@@ -15,7 +14,7 @@ import { runAwsChecks } from './checks/aws-checks.js';
 import { runGcpChecks } from './checks/gcp-checks.js';
 import { runAzureChecks } from './checks/azure-checks.js';
 
-import { writeCanonical, nativeBaseline } from '../canonical/index.js';
+import { writeCanonical, writeBundle, nativeBaseline } from '../canonical/index.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 
@@ -259,7 +258,7 @@ async function writeCloudReports(reporter, meta, opts) {
 
   // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.cloud.* and the zip's report.cloud.*).
   bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: 'ubel-cloud', cwd: workingDir, latestDir, fail_on: opts.failOn, atomicWrite: atomicWriteFile, previous: previousReport }));
-  atomicWriteFile(zipPath, buildZip(bundleEntries));
+  await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-cloud' });
   updateLatestReportZip(zipPath, tag);
 
   console.log(`\n[ubel-cloud] Timestamped bundle : ${zipPath}`);

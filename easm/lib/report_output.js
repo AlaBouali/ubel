@@ -10,14 +10,13 @@
 import fs from "fs";
 import path from "path";
 import { generateHtmlReport } from "./html_report.js";
-import { buildZip } from "../../sca/zip_writer.js";
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId } from "../../sca/report_naming.js";
 import { getGitMetadata } from "../../sca/git_info.js";
 import { getOSMetadata } from "../../sca/os_metadata.js";
 import { extractCveIds, loadPreviousReport } from "../../sca/engine.js";
 import { computeEasmDiffs } from "./diffs.js";
 
-import { writeCanonical } from "../../canonical/index.js";
+import { writeCanonical, writeBundle } from "../../canonical/index.js";
 export const SEVERITY_RANK = { infection: -1, critical: 0, high: 1, medium: 2, low: 3, unknown: 4 };
 export const VALID_SEVERITIES = new Set(["critical", "high", "medium", "low", "unknown"]);
 
@@ -209,7 +208,7 @@ export async function writeEasmReports(reportPayload, opts, { reportType, cliLab
   // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.<tag>.* and the zip's report.<tag>.*).
   // fail_on: the run's --fail-on (parsed), which the payload does not record: the canonical report evaluates the misconfigurations and secrets against it
   bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: String(cliLabel).replace(/[\[\]\s]/g, ""), cwd: workingDir, latestDir, fail_on: opts?.failOn, atomicWrite: atomicWriteFile, previous: loadPreviousReport(zipPath, tag) }));
-  atomicWriteFile(zipPath, buildZip(bundleEntries));
+  await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: String(cliLabel).replace(/[\[\]\s]/g, "") });
   updateLatestReportZip(zipPath, tag);
 
   console.log(`\n${cliLabel} Timestamped bundle : ${zipPath}`);

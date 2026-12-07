@@ -22,6 +22,8 @@ import * as runtime from './adapters/runtime.js';
 import * as identity from './adapters/identity.js';
 import { restore as restoreAppscan } from './adapters/appscan.js';
 import { restore as restoreMcp } from './adapters/mcp.js';
+import { buildZip } from '../sca/zip_writer.js';
+import { reportToConsole } from '../integrations/minerva/index.js';
 
 export { SCHEMA_VERSION };
 const ADAPTERS = { sca, sast, cloud, posture, runtime, identity, appscan, mcp, easm };
@@ -221,4 +223,24 @@ export async function writeCanonical({ payload, tag, cli, cwd, latestDir, fail_o
     console.warn(`[${cli}] Canonical report failed: ${e.message}`);
   }
   return entries;
+}
+
+/**
+ * The last step of every scanner's reporting: zips the bundle entries (the canonical report from writeCanonical, plus the SBOM / SARIF
+ * where the scanner has them) IN MEMORY, writes the history zip, and, when `ubel-console join` has saved credentials
+ * ($HOME/.ubel/console/credentials.json), sends that same in-memory zip and the report's numbers to the Minerva console
+ * (integrations/minerva). No credentials: nothing is sent. The upload never fails the scan: the zip is already on disk when it starts,
+ * and a console that is down or refuses is a warning.
+ * @param {{zipPath:string, entries:{name:string,data:string|Buffer}[], atomicWrite:(file:string, data:Buffer)=>void, cli:string, log?:(msg:string)=>void}} o
+ * @returns {Promise<Buffer>} the zip
+ */
+export async function writeBundle({ zipPath, entries, atomicWrite, cli, log }) {
+  const zip = buildZip(entries);
+  (atomicWrite || ((f, d) => fs.writeFileSync(f, d)))(zipPath, zip);
+  try {
+    await reportToConsole({ zip, entries, cli, ...(log ? { log } : {}) });
+  } catch (e) {
+    console.warn(`[${cli}] Console upload failed: ${e.message}`);
+  }
+  return zip;
 }

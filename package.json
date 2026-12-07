@@ -21,6 +21,7 @@
     "skill/",
     "easm/",
     "canonical/",
+    "integrations/",
     "bin/",
     "schemas/",
     "LICENSE.md",
@@ -76,7 +77,8 @@
     "ubel-url": "bin/url.js",
     "ubel-domain": "bin/domain.js",
     "ubel-host": "bin/host.js",
-    "ubel-easm": "bin/easm.js"
+    "ubel-easm": "bin/easm.js",
+    "ubel-console": "bin/console.js"
   },
   "scripts": {
     },

@@ -16,10 +16,9 @@ import { loadPreviousSastReport, buildSastDiffs } from './diffs.js';
 import { getGitMetadata }         from '../sca/git_info.js';
 import { getOSMetadata }          from '../sca/os_metadata.js';
 import { TOOL_VERSION }           from '../sca/info.js';
-import { buildZip }               from '../sca/zip_writer.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../sca/report_naming.js';
 import { ensureUbelIgnoreEntries } from '../sca/ignore_files.js';
-import { writeCanonical, nativeBaseline } from '../canonical/index.js';
+import { writeCanonical, writeBundle, nativeBaseline } from '../canonical/index.js';
 import {
   getComplianceForSastFinding,
   getComplianceForMalwareFinding,
@@ -407,7 +406,7 @@ async function writeAnalyzeReports(results, opts) {
   }
 
   bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-sast', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: loadPreviousSastReport(zipPath, tag) }));
-  atomicWriteFile(zipPath, buildZip(bundleEntries));
+  await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-sast' });
   updateLatestReportZip(zipPath, tag);
 
   console.log(`\n[ubel-sast] Timestamped bundle : ${zipPath}`);
@@ -509,7 +508,7 @@ async function writeMalwareReports(results, opts) {
   }
 
   bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-mal', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: loadPreviousSastReport(zipPath, tag) }));
-  atomicWriteFile(zipPath, buildZip(bundleEntries));
+  await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-mal' });
   updateLatestReportZip(zipPath, tag);
 
   console.log(`\n[ubel-malware] Timestamped bundle : ${zipPath}`);
