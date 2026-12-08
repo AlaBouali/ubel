@@ -8,14 +8,11 @@
 //   3. PUT  <presigned url>                     the Buffer
 //   4. POST /api/v1/reports/{id}/complete       verdict + numbers computed here from the canonical report
 import os from 'node:os';
-import { isObj, isObservation } from '../../canonical/common.js';
+import { isObj } from '../../canonical/common.js';
 import { MinervaClient, MinervaError, MAX_ZIP_BYTES, sha256Hex } from './client.js';
 import { loadCredentials } from './credentials.js';
 
-const SEVS = ['critical', 'high', 'medium', 'low', 'info'];
 const ASSET_ID_RE = /^[0-9a-f]{32}$/;
-const sevBucket = (s) => { const v = String(s ?? '').toLowerCase(); return SEVS.includes(v) ? v : v === 'moderate' ? 'medium' : 'info'; };   // none / informational / unknown count as info: the console has no other level
-const zeroSev = () => ({ critical: 0, high: 0, medium: 0, low: 0, info: 0 });
 
 /** The canonical report among a bundle's entries: `report.<tag>.json` (the SBOM / SARIF entries have more dots), as a parsed object. */
 export function canonicalFromEntries(entries) {
@@ -30,58 +27,21 @@ export function canonicalFromEntries(entries) {
 }
 
 /**
- * The body of POST /complete: the canonical report's own counts, sent as they are (nothing is filtered out).
- *   findings / severity   stats.findings.total / by_severity: every finding of the report, observations and false positives included
- *   observations          how many of those findings are observations
- *   categories            the same findings by type, each with its severity counts
- *   kev / violating_policy   stats.findings.by_kev.kev / violating_policy
- *   components / component_types   stats.inventory.total / by_type
- * Reports whose `stats` block is missing are counted here the same way. The console takes the numbers as sent and never opens the zip.
+ * The body of POST /complete. `stats` is the canonical report's own `stats` attribute, sent exactly as it is; `kev` is its
+ * `stats.findings.by_kev.kev`. The console takes the numbers as sent and never opens the zip.
  */
 export function buildCompletePayload(canon, size) {
   const si = canon.metadata?.scan_info || {};
-  const all = canon.findings.filter(isObj);
-  const inv = canon.inventory.filter(isObj);
-  const fs_ = isObj(canon.stats?.findings) ? canon.stats.findings : null;
-  const is_ = isObj(canon.stats?.inventory) ? canon.stats.inventory : null;
-
-  const own = zeroSev(), byType = new Map();
-  let kev = 0, violating = 0, observations = 0;
-  for (const f of all) {
-    const s = sevBucket(f.severity);
-    own[s]++;
-    const t = String(f.type ?? 'unknown');
-    if (!byType.has(t)) byType.set(t, zeroSev());
-    byType.get(t)[s]++;
-    if (f.details?.is_kev === true) kev++;
-    if (f.violate_policy === true) violating++;
-    if (f.observation === true || isObservation(f)) observations++;
-  }
-  const severity = zeroSev();
-  for (const k of SEVS) severity[k] = Number.isFinite(fs_?.by_severity?.[k]) ? fs_.by_severity[k] : own[k];
-
-  const types = new Map();
-  if (is_ && isObj(is_.by_type)) for (const [name, count] of Object.entries(is_.by_type)) types.set(name, count);
-  else for (const c of inv) { const t = String(c.type ?? 'unknown'); types.set(t, (types.get(t) || 0) + 1); }
-
+  const stats = isObj(canon.stats) ? canon.stats : {};
   const blocked = si.is_blocked === true;
-  const violatingPolicy = Number.isFinite(fs_?.violating_policy) ? fs_.violating_policy : violating;
   return {
     size,
     status: blocked ? 'BLOCKED' : 'PASSED',
-    type: String(si.scan_type ?? si.scan_family ?? 'unknown'),
+    type: String(si.scan_family ?? si.scan_type ?? 'unknown'),
     partial: si.status === 'partial',
-    block_reasons: blocked ? blockReasons(canon, violatingPolicy) : [],
-    kev: Number.isFinite(fs_?.by_kev?.kev) ? fs_.by_kev.kev : kev,
-    stats: {
-      findings: Number.isFinite(fs_?.total) ? fs_.total : all.length,
-      observations,
-      severity,
-      categories: [...byType].map(([type, sv]) => ({ type, severity: sv })),
-      violating_policy: violatingPolicy,
-      components: Number.isFinite(is_?.total) ? is_.total : inv.length,
-      component_types: [...types].map(([name, count]) => ({ name, count })),
-    },
+    block_reasons: blocked ? blockReasons(canon, Number(stats.findings?.violating_policy) || 0) : [],
+    kev: Number(stats.findings?.by_kev?.kev) || 0,
+    stats,
   };
 }
 

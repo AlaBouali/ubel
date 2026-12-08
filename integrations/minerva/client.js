@@ -58,14 +58,15 @@ async function request(url, { method, headers, body, timeoutMs, endpoint, fetchI
   return { status: res.status, json, text };
 }
 
-// Network errors and the answers that mean "try again": 502 (the console could not reach the bucket) and S3's own 500 / 503.
+// Network errors, timeouts and the answers that mean "try again": 408, 425, 429, 500, 502, 504, and 503 from the bucket.
 // (503 from the console means "no S3 bucket configured": retrying cannot help, only the bucket's own 503 SlowDown is retried.)
-const transient = (e) => e instanceof MinervaError && (e.status === 0 || e.status === 500 || e.status === 502 || (e.status === 503 && e.endpoint === 'PUT <bucket>'));
-async function retrying(fn, { attempts = 3, baseMs = 1000 } = {}) {
+const transient = (e) => e instanceof MinervaError && (e.status === 0 || [408, 425, 429, 500, 502, 504].includes(e.status) || (e.status === 503 && e.endpoint === 'PUT <bucket>'));
+// every call of a push is retried (all of them are safe to repeat): up to 5 attempts, waiting 1 s, 2 s, 4 s, 8 s (baseMs doubling, capped at 8 s)
+async function retrying(fn, { attempts = 5, baseMs = 1000 } = {}) {
   for (let i = 1; ; i++) {
     try { return await fn(); } catch (e) {
       if (i >= attempts || !transient(e)) throw e;
-      await sleep(baseMs * 2 ** (i - 1));
+      await sleep(Math.min(baseMs * 2 ** (i - 1), baseMs * 8));
     }
   }
 }
@@ -95,7 +96,7 @@ export class MinervaClient {
    * @returns {Promise<{created:boolean}>}
    */
   async createScan(scan) {
-    const r = await this.#json('POST', '/api/v1/scans', scan);
+    const r = await retrying(() => this.#json('POST', '/api/v1/scans', scan), { baseMs: this.retryBaseMs });
     return { created: r.status === 201 };
   }
 
@@ -104,7 +105,7 @@ export class MinervaClient {
    * @returns {Promise<{url:string, method:string, headers:Record<string,string>, expires_in:number}>}
    */
   async uploadUrl(reportId, { size, sha256 }) {
-    const r = await this.#json('POST', `/api/v1/reports/${encodeURIComponent(reportId)}/upload-url`, { size, sha256 });
+    const r = await retrying(() => this.#json('POST', `/api/v1/reports/${encodeURIComponent(reportId)}/upload-url`, { size, sha256 }), { baseMs: this.retryBaseMs });
     const j = r.json;
     if (!j || typeof j.url !== 'string' || !j.url) throw new MinervaError('POST upload-url: the console answered without a url', { status: r.status, body: j, endpoint: 'POST upload-url' });
     return { url: j.url, method: j.method || 'PUT', headers: j.headers && typeof j.headers === 'object' ? j.headers : {}, expires_in: j.expires_in };
@@ -132,7 +133,7 @@ export class MinervaClient {
 
   /** @returns {Promise<{report_id:string, asset_id:string, machine_id:string|null, status:string, violate_policy:boolean, partial:boolean, block_reasons:string[], error:string|null, stats:object}>} */
   async getReport(reportId) {
-    return (await this.#json('GET', `/api/v1/reports/${encodeURIComponent(reportId)}`)).json;
+    return (await retrying(() => this.#json('GET', `/api/v1/reports/${encodeURIComponent(reportId)}`), { baseMs: this.retryBaseMs })).json;
   }
 }
 
