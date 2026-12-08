@@ -192,7 +192,7 @@ async function writeReports(spec, reporter, meta, args, sameTarget) {
   const zipPath = historyZipPath(ts, tag, asset.asset_id);
 
   // The asset folder can hold reports of several targets (hosts, clusters): only a report of the SAME target is a baseline.
-  const prev = loadPreviousReport(zipPath, tag, reportFileName('report', tag, 'json'), (r) => (sameTarget ? sameTarget(r) : true));
+  const prev = await loadPreviousReport(zipPath, tag, reportFileName('report', tag, 'json'), (r) => (sameTarget ? sameTarget(r) : true));
 
   const build = (spec.report && spec.report.buildReportPayload) || buildReportPayload;
   const render = (spec.report && spec.report.generateHtmlReport) || generateHtmlReport;

@@ -213,9 +213,9 @@ function buildExecutiveSummarySafe(results, meta, tag) {
 // Comparison with the previous report of the same asset and type (the "Diffs" tab).
 // Must run before this scan's own bundle is written, so the "previous" report is
 // always an earlier one. Never allowed to fail the scan.
-function buildDiffsSafe(results, meta, zipPath, tag, logTag) {
+async function buildDiffsSafe(results, meta, zipPath, tag, logTag) {
   try {
-    return buildSastDiffs(results, meta, nativeBaseline(loadPreviousSastReport(zipPath, tag)));
+    return buildSastDiffs(results, meta, nativeBaseline(await loadPreviousSastReport(zipPath, tag)));
   } catch (e) {
     console.warn(`[${logTag}] Diffs failed: ${e.message}`);
     return {
@@ -304,7 +304,7 @@ async function writeAnalyzeReports(results, opts) {
   meta.compliance_summary = complianceSummaryForVerified(results, opts.verify !== false);
 
   const executiveSummary = buildExecutiveSummarySafe(results, meta, 'ubel-sast');
-  const diffs = buildDiffsSafe(results, meta, zipPath, tag, 'ubel-sast');
+  const diffs = await buildDiffsSafe(results, meta, zipPath, tag, 'ubel-sast');
 
   // ── Timestamped bundle ────────────────────────────────────────────────────
   // json/html/sarif used to be written out as three separate files per scan
@@ -405,7 +405,7 @@ async function writeAnalyzeReports(results, opts) {
     console.warn(`[ubel-sast] SARIF report failed: ${e.message}`);
   }
 
-  bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-sast', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: loadPreviousSastReport(zipPath, tag) }));
+  bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-sast', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: await loadPreviousSastReport(zipPath, tag) }));
   await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-sast' });
   updateLatestReportZip(zipPath, tag);
 
@@ -482,7 +482,7 @@ async function writeMalwareReports(results, opts) {
   meta.compliance_summary = complianceSummaryForVerified(results, opts.verify !== false);
 
   const executiveSummary = buildExecutiveSummarySafe(results, meta, 'ubel-malware');
-  const diffs = buildDiffsSafe(results, meta, zipPath, tag, 'ubel-malware');
+  const diffs = await buildDiffsSafe(results, meta, zipPath, tag, 'ubel-malware');
 
   // ── Timestamped bundle ────────────────────────────────────────────────────
   // See writeAnalyzeReports() above — same rationale: json/html/sarif are
@@ -507,7 +507,7 @@ async function writeMalwareReports(results, opts) {
     console.warn(`[ubel-malware] SARIF report failed: ${e.message}`);
   }
 
-  bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-mal', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: loadPreviousSastReport(zipPath, tag) }));
+  bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-mal', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: await loadPreviousSastReport(zipPath, tag) }));
   await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-mal' });
   updateLatestReportZip(zipPath, tag);
 

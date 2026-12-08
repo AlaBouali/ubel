@@ -65,6 +65,7 @@ const OSV_VULN_BASE  = `${OSV_API_BASE}/v1/vulns`;
 import { time } from "console";
 
 import { writeCanonical, writeBundle, nativeBaseline } from "../canonical/index.js";
+import { remoteBaseline } from "../integrations/minerva/baseline.js";
 function safeJsonString(data, maxSizeMb = 100) {
   const json = JSON.stringify(data, null);
   if (json.length > maxSizeMb * 1024 * 1024) {
@@ -234,9 +235,9 @@ export function rebaseReportToImage(report, rootDir) {
 // report.<tag>.json). Components are matched by id (components_ids / inventory[].id) and
 // vulnerabilities by advisory id + affected component.
 
-/** Reads one entry of a zip (stored or deflate) into a Buffer; null when absent / unsupported. */
+/** Reads one entry of a zip (a file path or the zip's Buffer; stored or deflate) into a Buffer; null when absent / unsupported. */
 export function readZipEntry(zipFile, entryName) {
-  const buf = fs.readFileSync(zipFile);
+  const buf = Buffer.isBuffer(zipFile) ? zipFile : fs.readFileSync(zipFile);
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
@@ -269,7 +270,9 @@ export function readZipEntry(zipFile, entryName) {
  * The newest report of the same tag that precedes `zipPath` in the same history folder.
  * Returns { file, report } or null (first report of this asset/type, or none readable).
  */
-export function loadPreviousReport(zipPath, reportTag) {
+export async function loadPreviousReport(zipPath, reportTag) {
+  const remote = await remoteBaseline(zipPath, reportTag, reportFileName("report", reportTag, "json"), readZipEntry);   // the machine's latest in the console, when it has joined one
+  if (remote) return remote;
   const dir     = path.dirname(zipPath);
   const current = path.basename(zipPath);
   const suffix  = `.${reportTag}.zip`;
@@ -3222,7 +3225,7 @@ export class UbelEngineInstance {
       const zipPath = historyZipPath(timestamp, reportTag, asset.asset_id);
       if (this.checkMode === "health") {
         try {
-          finalJson.diffs = buildDiffs(finalJson, nativeBaseline(loadPreviousReport(zipPath, reportTag)));
+          finalJson.diffs = buildDiffs(finalJson, nativeBaseline(await loadPreviousReport(zipPath, reportTag)));
         } catch (e) {
           console.warn("[~] Diffs failed:", e.message);
           finalJson.diffs = { enabled: true, previous: null, counts: null, deps: { new: [], unchanged: [], removed: [] }, vulns: { new: [], existing: [], fixed: [] }, secrets: null, compliance: null, error: e.message };
@@ -3352,7 +3355,7 @@ export class UbelEngineInstance {
       // (asset and historyMode were resolved above, before the report was built).
       // Canonical report (schema 0.2.0): translation of the payload above — written beside the other reports, silent on stdout.
       const scanCli = (this.engine && this.engine !== TOOL_NAME) ? `ubel-${this.engine}` : `ubel-${String(reportTag).replace(/^licenses$/, "license")}`;
-      const canonicalEntries = await writeCanonical({ payload: JSON.parse(jsonReportString), tag: reportTag, cli: scanCli, cwd: projectRoot, latestDir, atomicWrite: atomicWriteFile, log: () => {}, sequences: sequencesByComponent, previous: loadPreviousReport(zipPath, reportTag) });
+      const canonicalEntries = await writeCanonical({ payload: JSON.parse(jsonReportString), tag: reportTag, cli: scanCli, cwd: projectRoot, latestDir, atomicWrite: atomicWriteFile, log: () => {}, sequences: sequencesByComponent, previous: await loadPreviousReport(zipPath, reportTag) });
       // the zip is built in memory, written to the history folder, and sent to the console when `ubel-console join` saved credentials
       await writeBundle({ zipPath, atomicWrite: atomicWriteFile, cli: scanCli, entries: [
         ...(writeSbom  ? [{ name: reportFileName("report", reportTag, "cdx.json"),   data: sbomString  }] : []),

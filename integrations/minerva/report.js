@@ -7,23 +7,34 @@
 //   2. POST /api/v1/reports/{id}/upload-url     size + sha256 of the Buffer
 //   3. PUT  <presigned url>                     the Buffer
 //   4. POST /api/v1/reports/{id}/complete       verdict + numbers computed here from the canonical report
+//   5. (machines only) the report's JSON, zipped alone, replaces the machine's latest zip for this asset + report type
+//                                               — the baseline the next scan's diffs are made against (see ./baseline.js)
 import os from 'node:os';
 import { isObj } from '../../canonical/common.js';
 import { MinervaClient, MinervaError, MAX_ZIP_BYTES, sha256Hex } from './client.js';
 import { loadCredentials } from './credentials.js';
+import { forgetLatest, keepsLatest } from './baseline.js';
+import { buildZip } from '../../sca/zip_writer.js';
 
 const ASSET_ID_RE = /^[0-9a-f]{32}$/;
+const CANONICAL_ENTRY_RE = /^report\.([A-Za-z0-9_]+)\.json$/;
 
 /** The canonical report among a bundle's entries: `report.<tag>.json` (the SBOM / SARIF entries have more dots), as a parsed object. */
 export function canonicalFromEntries(entries) {
   for (const e of Array.isArray(entries) ? entries : []) {
-    if (!e || !/^report\.[A-Za-z0-9_]+\.json$/.test(String(e.name))) continue;
+    if (!e || !CANONICAL_ENTRY_RE.test(String(e.name))) continue;
     try {
       const j = JSON.parse(Buffer.isBuffer(e.data) ? e.data.toString('utf8') : String(e.data));
       if (isObj(j) && Array.isArray(j.findings) && Array.isArray(j.inventory) && isObj(j.metadata)) return j;
     } catch { /* not the canonical report */ }
   }
   return null;
+}
+
+/** The latest zip of a bundle: only the canonical `report.<tag>.json`, zipped. `{ tag, zip }`, or null when the bundle has none. */
+export function latestZipFromEntries(entries) {
+  const e = (Array.isArray(entries) ? entries : []).find((x) => x && CANONICAL_ENTRY_RE.test(String(x.name)));
+  return e ? { tag: String(e.name).match(CANONICAL_ENTRY_RE)[1], zip: buildZip([{ name: e.name, data: e.data }]) } : null;
 }
 
 /**
@@ -61,9 +72,10 @@ function blockReasons(canon, violating) {
 /**
  * Pushes one report. Resolves `{ ok:true, status }` or `{ ok:false, step, error }`; never throws (a scan must not fail because a console is
  * down), and says nothing about it itself: the caller decides what to print.
- * @param {{zip:Buffer, canon:object, creds:{domain:string, scheme?:string, token:string}, client?:MinervaClient}} o
+ * After `complete`, a machine's key also replaces the machine's latest zip (best effort: a failure is `latest_error`, the push is still ok).
+ * @param {{zip:Buffer, canon:object, entries?:object[], creds:{domain:string, scheme?:string, token:string, machine_id?:string|null}, client?:MinervaClient}} o
  */
-export async function pushReport({ zip, canon, creds, client }) {
+export async function pushReport({ zip, canon, entries, creds, client }) {
   let step = 'prepare';
   try {
     const si = canon.metadata?.scan_info || {};
@@ -85,7 +97,17 @@ export async function pushReport({ zip, canon, creds, client }) {
     await c.putZip(upload, zip);
     step = 'complete';
     const done = await c.complete(si.report_id, buildCompletePayload(canon, zip.length));
-    return { ok: true, status: done?.status ?? null, report_id: si.report_id };
+    let latest_error;
+    const latest = creds.machine_id ? latestZipFromEntries(entries) : null;
+    if (latest && keepsLatest(latest.tag)) {
+      step = 'latest';
+      try {
+        const up = await c.latestUploadUrl(si.report_id, { report_type: latest.tag, size: latest.zip.length, sha256: sha256Hex(latest.zip) });
+        await c.putZip(up, latest.zip);
+        forgetLatest();
+      } catch (e) { latest_error = e.message; }
+    }
+    return { ok: true, status: done?.status ?? null, report_id: si.report_id, ...(latest_error ? { latest_error } : {}) };
   } catch (e) {
     return { ok: false, step, error: e instanceof MinervaError || e instanceof Error ? e.message : String(e) };
   }
@@ -100,8 +122,10 @@ export async function reportToConsole({ zip, entries, cli = 'ubel', log = consol
   if (!creds) return { ok: false, skipped: true };
   const canon = canonicalFromEntries(entries);
   if (!canon) return { ok: false, skipped: true };
-  const r = await pushReport({ zip, canon, creds });
-  if (r.ok) log(`[${cli}] Console        : report ${r.report_id} sent to ${creds.domain}${r.status ? ` (${r.status})` : ''}`);
-  else console.warn(`[${cli}] Console upload failed at "${r.step}": ${r.error}`);
+  const r = await pushReport({ zip, canon, entries, creds });
+  if (r.ok) {
+    log(`[${cli}] Console        : report ${r.report_id} sent to ${creds.domain}${r.status ? ` (${r.status})` : ''}`);
+    if (r.latest_error) console.warn(`[${cli}] Console latest report not updated: ${r.latest_error}`);
+  } else console.warn(`[${cli}] Console upload failed at "${r.step}": ${r.error}`);
   return r;
 }

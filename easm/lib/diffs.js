@@ -251,9 +251,9 @@ export function buildEasmDiffs(current, previous) {
 }
 
 /** Loads the previous report next to `zipPath` and builds the diffs; never throws. */
-export function computeEasmDiffs(current, zipPath, tag) {
+export async function computeEasmDiffs(current, zipPath, tag) {
   try {
-    return buildEasmDiffs(current, nativeBaseline(loadPreviousReport(zipPath, tag)));
+    return buildEasmDiffs(current, nativeBaseline(await loadPreviousReport(zipPath, tag)));
   } catch (e) {
     console.warn(`[~] Diffs failed: ${e.message}`);
     return { enabled: true, previous: null, counts: null, compliance: null, error: e.message };

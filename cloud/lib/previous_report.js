@@ -7,10 +7,11 @@
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
+import { remoteBaseline } from '../../integrations/minerva/baseline.js';
 
-/** Reads one entry of a zip (stored or deflate) into a Buffer; null when absent / unsupported. */
+/** Reads one entry of a zip (a file path or the zip's Buffer; stored or deflate) into a Buffer; null when absent / unsupported. */
 function readZipEntry(zipFile, entryName) {
-  const buf = fs.readFileSync(zipFile);
+  const buf = Buffer.isBuffer(zipFile) ? zipFile : fs.readFileSync(zipFile);
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
@@ -53,7 +54,9 @@ const MAX_CANDIDATES = 100;
  *        oldest until one of the same target is found.
  * @returns {{file: string, report: object} | null}
  */
-function loadPreviousReport(zipPath, reportTag, entryName, accept) {
+async function loadPreviousReport(zipPath, reportTag, entryName, accept) {
+  const remote = await remoteBaseline(zipPath, reportTag, entryName, readZipEntry, accept);   // the machine's latest in the console, when it has joined one
+  if (remote) return remote;
   try {
     const dir     = path.dirname(zipPath);
     const current = path.basename(zipPath);

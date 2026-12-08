@@ -244,7 +244,7 @@ async function writeCloudReports(reporter, meta, opts) {
 
   // Built once so the JSON report and the HTML report's embedded data are
   // the exact same object — never a separately-shaped, stripped-down JSON.
-  const previousReport = loadPreviousReport(zipPath, tag, reportFileName('report', tag, 'json'));
+  const previousReport = await loadPreviousReport(zipPath, tag, reportFileName('report', tag, 'json'));
   const reportPayload = buildReportPayload(reporter, {
     ...meta,
     report_id:    generateReportId(tag, asset.asset_id),

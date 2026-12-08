@@ -196,7 +196,7 @@ export async function writeEasmReports(reportPayload, opts, { reportType, cliLab
   // Diffs vs the previous report of this asset (newest earlier <ts>.<tag>.zip in the
   // same history folder): the "Diffs" tab, and `diffs` in the JSON. Built from the
   // finished payload, so JSON and HTML agree.
-  reportPayload.diffs = computeEasmDiffs(reportPayload, zipPath, tag);
+  reportPayload.diffs = await computeEasmDiffs(reportPayload, zipPath, tag);
 
 
   // latest.<tag>.{json,html}: written by writeCanonical below (the canonical report)
@@ -207,7 +207,7 @@ export async function writeEasmReports(reportPayload, opts, { reportType, cliLab
 
   // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.<tag>.* and the zip's report.<tag>.*).
   // fail_on: the run's --fail-on (parsed), which the payload does not record: the canonical report evaluates the misconfigurations and secrets against it
-  bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: String(cliLabel).replace(/[\[\]\s]/g, ""), cwd: workingDir, latestDir, fail_on: opts?.failOn, atomicWrite: atomicWriteFile, previous: loadPreviousReport(zipPath, tag) }));
+  bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: String(cliLabel).replace(/[\[\]\s]/g, ""), cwd: workingDir, latestDir, fail_on: opts?.failOn, atomicWrite: atomicWriteFile, previous: await loadPreviousReport(zipPath, tag) }));
   await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: String(cliLabel).replace(/[\[\]\s]/g, "") });
   updateLatestReportZip(zipPath, tag);
 

@@ -15,12 +15,13 @@ import path from 'path';
 import zlib from 'zlib';
 import { reportFileName } from '../sca/report_naming.js';
 import { isCanonicalReport } from '../canonical/index.js';
+import { remoteBaseline } from '../integrations/minerva/baseline.js';
 
 // ─── zip reading ─────────────────────────────────────────────────────────────
 
-/** Reads one entry of a zip (stored or deflate) into a Buffer; null when absent / unsupported. */
+/** Reads one entry of a zip (a file path or the zip's Buffer; stored or deflate) into a Buffer; null when absent / unsupported. */
 function readZipEntry(zipFile, entryName) {
-  const buf = fs.readFileSync(zipFile);
+  const buf = Buffer.isBuffer(zipFile) ? zipFile : fs.readFileSync(zipFile);
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
@@ -53,7 +54,9 @@ function readZipEntry(zipFile, entryName) {
  * The newest report of the same tag that precedes `zipPath` in the same history folder.
  * Returns { file, report } or null (first report of this asset/type, or none readable).
  */
-export function loadPreviousSastReport(zipPath, reportTag) {
+export async function loadPreviousSastReport(zipPath, reportTag) {
+  const remote = await remoteBaseline(zipPath, reportTag, reportFileName('report', reportTag, 'json'), readZipEntry, (r) => !!r && (Array.isArray(r.results) || isCanonicalReport(r)));   // the machine's latest in the console, when it has joined one
+  if (remote) return remote;
   const dir     = path.dirname(zipPath);
   const current = path.basename(zipPath);
   const suffix  = `.${reportTag}.zip`;

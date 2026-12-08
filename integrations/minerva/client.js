@@ -5,6 +5,9 @@
 //   POST /api/v1/reports/{id}/upload-url        uploadUrl()     presigned S3 PUT for the zip (exact size + sha256 are signed)
 //   PUT  <presigned url>                        putZip()        the zip goes straight to the bucket, the console never sees the bytes
 //   POST /api/v1/reports/{id}/complete          complete()      the verdict and the numbers; the console never opens the zip
+//   POST /api/v1/scans  (no report_id)          latestUrl()     presigned GET of this machine's latest zip for an asset + report type, if any
+//   GET  <presigned url>                        getZip()        that zip, kept in memory: the baseline of the diffs
+//   POST /api/v1/reports/{id}/latest-upload-url latestUploadUrl() presigned PUT that replaces the machine's latest zip (after complete)
 //   GET  /api/v1/reports/{id}                   getReport()
 //   POST /api/v1/machines/join/{token}          joinMachine()   no API key: the invitation link is the credential
 //
@@ -81,12 +84,12 @@ export class MinervaClient {
     this.retryBaseMs = retryBaseMs;
   }
 
-  #json(method, apiPath, payload) {
+  #json(method, apiPath, payload, timeoutMs = API_TIMEOUT_MS) {
     const endpoint = `${method} ${apiPath}`;
     const headers = { 'UBEL-API-KEY': this.token, 'User-Agent': userAgent(), Accept: 'application/json' };
     let body;
     if (payload !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(payload); }
-    return request(`${this.base}${apiPath}`, { method, headers, body, timeoutMs: API_TIMEOUT_MS, endpoint, fetchImpl: this.fetch });
+    return request(`${this.base}${apiPath}`, { method, headers, body, timeoutMs, endpoint, fetchImpl: this.fetch });
   }
 
   /**
@@ -108,6 +111,36 @@ export class MinervaClient {
     const r = await retrying(() => this.#json('POST', `/api/v1/reports/${encodeURIComponent(reportId)}/upload-url`, { size, sha256 }), { baseMs: this.retryBaseMs });
     const j = r.json;
     if (!j || typeof j.url !== 'string' || !j.url) throw new MinervaError('POST upload-url: the console answered without a url', { status: r.status, body: j, endpoint: 'POST upload-url' });
+    return { url: j.url, method: j.method || 'PUT', headers: j.headers && typeof j.headers === 'object' ? j.headers : {}, expires_in: j.expires_in };
+  }
+
+  /**
+   * Starts nothing: asks where the latest zip of this machine is for an asset and report type (the scanner's report tag). One attempt, no
+   * retries: a scan must not wait for a console that is down. Resolves the presigned GET url, or null (no latest, or not a machine's key).
+   * @returns {Promise<string|null>}
+   */
+  async latestUrl({ asset_id, report_type }, { timeoutMs = API_TIMEOUT_MS } = {}) {
+    const r = await this.#json('POST', '/api/v1/scans', { asset_id, report_type }, timeoutMs);
+    return typeof r.json?.latest?.url === 'string' && r.json.latest.url ? r.json.latest.url : null;
+  }
+
+  /** Downloads a zip from a presigned GET url into memory (no API key goes to the bucket). */
+  async getZip(url, { timeoutMs = API_TIMEOUT_MS } = {}) {
+    let res;
+    try {
+      res = await this.fetch(url, { method: 'GET', headers: { 'User-Agent': userAgent() }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+    } catch (e) { throw new MinervaError(`GET <bucket>: ${e?.cause?.code || e?.message || e}`, { endpoint: 'GET <bucket>', cause: e }); }
+    if (!res.ok) throw new MinervaError(`GET <bucket>: HTTP ${res.status}`, { status: res.status, endpoint: 'GET <bucket>' });
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > MAX_ZIP_BYTES) throw new MinervaError(`GET <bucket>: the zip is ${buf.length} bytes`, { endpoint: 'GET <bucket>' });
+    return buf;
+  }
+
+  /** A presigned PUT that replaces the latest zip of the report's machine (400 not a machine's key · 409 the report is not completed). Same shape as uploadUrl(). */
+  async latestUploadUrl(reportId, { report_type, size, sha256 }) {
+    const r = await retrying(() => this.#json('POST', `/api/v1/reports/${encodeURIComponent(reportId)}/latest-upload-url`, { report_type, size, sha256 }), { baseMs: this.retryBaseMs });
+    const j = r.json;
+    if (!j || typeof j.url !== 'string' || !j.url) throw new MinervaError('POST latest-upload-url: the console answered without a url', { status: r.status, body: j, endpoint: 'POST latest-upload-url' });
     return { url: j.url, method: j.method || 'PUT', headers: j.headers && typeof j.headers === 'object' ? j.headers : {}, expires_in: j.expires_in };
   }
 
