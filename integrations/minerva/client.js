@@ -9,7 +9,7 @@
 //   GET  <presigned url>                        getZip()        that zip, kept in memory: the baseline of the diffs
 //   POST /api/v1/reports/{id}/latest-upload-url latestUploadUrl() presigned PUT that replaces the machine's latest zip (after complete)
 //   GET  /api/v1/reports/{id}                   getReport()
-//   POST /api/v1/machines/join/{token}          joinMachine()   no API key: the invitation link is the credential
+//   POST /api/v1/machines/join/{token}          joinMachine()   no API key: the invitation link is the credential; sends the OS username, gets the org id, name and slug
 //
 // Every call but join sends `UBEL-API-KEY: <token>`. Redirects are never followed on a call that carries the key (a redirect would
 // re-send it somewhere else): a 3xx is an error that names the Location.
@@ -185,9 +185,11 @@ export function parseJoinUrl(link) {
  * Uses an invitation link: no API key, the link is the credential and is single use. The console creates the machine (a machine that
  * already joined only gets a new key) and returns its key. 404 the link is unknown, used, expired, or its member left the team;
  * 400 invalid body; 405 anything but POST.
+ * `username` is the operating-system user who joined on this machine. The console answers with the machine's key and the organization it
+ * belongs to: `{ api_key, machine_id, org_id, org_name, org_slug }` (the three org_* may also come as `org: { id, name, slug }`).
  * @param {string} link
- * @param {{machine_id?:string|null, name?:string, os_name?:string, os_version?:string}} [body]  machine_id: letters, digits, `. _ -`, max 128
- * @returns {Promise<{api_key:string, machine_id:string, org_id:string, domain:string, scheme:'http'|'https'}>}
+ * @param {{machine_id?:string|null, name?:string, username?:string, os_name?:string, os_version?:string}} [body]  machine_id: letters, digits, `. _ -`, max 128
+ * @returns {Promise<{api_key:string, machine_id:string, org_id:string, org_name:string, org_slug:string, domain:string, scheme:'http'|'https'}>}
  */
 export async function joinMachine(link, body = {}, { fetch: fetchImpl = globalThis.fetch } = {}) {
   const { url, domain, scheme } = parseJoinUrl(link);
@@ -199,5 +201,11 @@ export async function joinMachine(link, body = {}, { fetch: fetchImpl = globalTh
   });
   const j = r.json;
   if (!j || typeof j.api_key !== 'string' || !j.api_key) throw new MinervaError('POST /api/v1/machines/join: the console answered without an api_key', { status: r.status, body: j, endpoint: 'POST /api/v1/machines/join' });
-  return { api_key: j.api_key, machine_id: String(j.machine_id ?? payload.machine_id ?? ''), org_id: String(j.org_id ?? ''), domain, scheme };
+  const org = j.org && typeof j.org === 'object' ? j.org : {};
+  const text = (...v) => { const x = v.find((y) => (typeof y === 'string' || typeof y === 'number') && String(y).trim()); return x === undefined ? '' : String(x).trim(); };
+  return {
+    api_key: j.api_key, machine_id: String(j.machine_id ?? payload.machine_id ?? ''),
+    org_id: text(j.org_id, org.id), org_name: text(j.org_name, org.name), org_slug: text(j.org_slug, org.slug),
+    domain, scheme,
+  };
 }
