@@ -129,6 +129,24 @@ export function setCurrentOrg(orgId) {
 }
 
 /**
+ * Leaves an organization on this machine: deletes its credentials.json (and its folder, once empty). When it was the current organization,
+ * none is current afterwards (the reports stop being sent until `switch` or `join`: they never silently go to another console).
+ * Nothing is sent to the console: the machine's API key stays valid there until it is revoked in the console.
+ * Throws when this machine has not joined the organization. Returns what was removed.
+ */
+export function leaveOrg(orgId) {
+  if (!isValidOrgId(orgId)) throw new Error(`invalid organization id: ${orgId}`);
+  const file = credentialsPath(orgId);
+  const creds = readCredentialsFile(file);
+  if (!creds) throw new Error(`this machine has not joined organization ${orgId}`);
+  const wasCurrent = currentOrgId() === orgId;
+  fs.unlinkSync(file);
+  try { fs.rmdirSync(path.dirname(file)); } catch { /* something else is in the folder: it stays */ }
+  if (wasCurrent) { try { fs.unlinkSync(currentOrgPath()); } catch { /* already gone */ } }
+  return { creds, wasCurrent };
+}
+
+/**
  * Every organization this machine joined, one per folder of $HOME/.ubel/console, sorted by name. `org_id` is the folder's name.
  * @returns {Array<ReturnType<typeof readCredentialsFile> & {current:boolean}>}
  */

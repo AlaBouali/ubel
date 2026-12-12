@@ -7,11 +7,12 @@
 //                                  every report any ubel-* scanner writes is also sent to its console.
 //   ubel-console list              the organizations this machine joined; the current one is marked "(current)"
 //   ubel-console switch <org_id>   make another joined organization the current one
+//   ubel-console leave <org_id>    leave an organization: its credentials are deleted from this machine (the key is not revoked in the console)
 //
 // Exit codes: 0 done · 1 the console refused or could not be reached, or the organization is not joined · 2 usage.
 import os from 'node:os';
 import { joinMachine, MinervaError, parseJoinUrl } from './client.js';
-import { credentialsPath, credentialsDir, saveCredentials, loadCredentials, listOrgs, setCurrentOrg, currentOrgId, isValidOrgId, legacyCredentialsPath } from './credentials.js';
+import { credentialsPath, credentialsDir, saveCredentials, loadCredentials, listOrgs, setCurrentOrg, leaveOrg, currentOrgId, isValidOrgId, legacyCredentialsPath } from './credentials.js';
 import { machineFor } from '../../sca/report_naming.js';
 import { getOSMetadata } from '../../sca/os_metadata.js';
 import { readPkg } from '../../canonical/common.js';
@@ -22,6 +23,7 @@ Usage:
   ubel-console join <url>        Join the console (organization) that issued this invitation link
   ubel-console list              List the organizations this machine joined; the current one is marked
   ubel-console switch <org_id>   Make another joined organization the current one
+  ubel-console leave <org_id>    Leave an organization: delete its credentials from this machine
   ubel-console --help            This text
 
 join:   <url> is the single-use invitation link shown by the console (Machines > Add a machine),
@@ -31,6 +33,9 @@ join:   <url> is the single-use invitation link shown by the console (Machines >
 list:   one line per joined organization (id, name, slug, console); "(current)" marks the one the reports go to.
 switch: <org_id> is an id shown by "list". While an organization is current, every report a ubel-* scanner writes is also
         uploaded to its console.
+leave:  deletes the credentials of <org_id> from this machine; reports stop going to that console. If it was the current
+        organization, none is current afterwards: use "switch" or "join". The machine's API key is NOT revoked by this: revoke it
+        in the console (Settings > Access Tokens) to cut the machine off for good.
 `;
 
 const isLoopback = (host) => /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i.test(host);
@@ -122,6 +127,26 @@ function switchOrg(args, { out, err }) {
   return 0;
 }
 
+function leave(args, { out, err }) {
+  const ids = args.filter((a) => !a.startsWith('-'));
+  if (args.length !== 1 || ids.length !== 1) { err('Usage: ubel-console leave <org_id>'); return 2; }
+  const id = ids[0];
+  if (!isValidOrgId(id)) { err(`ubel-console leave: "${id}" is not an organization id`); return 2; }
+  let r;
+  try { r = leaveOrg(id); } catch (e) {
+    err(`ubel-console leave: ${e.message}. Joined organizations: run "ubel-console list".`);
+    return 1;
+  }
+  const c = r.creds;
+  out(`Left ${c.org_name || id}${c.org_slug ? ` (${c.org_slug})` : ''} [${id}] at ${c.domain}: its credentials were deleted from this machine.`);
+  if (r.wasCurrent) {
+    const rest = listOrgs();
+    out(rest.length ? 'It was the current organization: reports are no longer sent anywhere. Use "ubel-console switch <org_id>" to pick another one.' : 'It was the current organization and the last one joined: reports are no longer sent to any console.');
+  }
+  out('The machine\'s API key is still valid in the console: revoke it there (Settings > Access Tokens) to cut the machine off.');
+  return 0;
+}
+
 /** @returns {Promise<number>} the exit code */
 export async function main(argv = process.argv.slice(2), { out = console.log, err = console.error, fetchImpl = globalThis.fetch } = {}) {
   const [cmd, ...rest] = argv;
@@ -129,6 +154,7 @@ export async function main(argv = process.argv.slice(2), { out = console.log, er
   if (cmd === 'join') return join(rest, { out, err, fetchImpl });
   if (cmd === 'list') return list(rest, { out, err });
   if (cmd === 'switch') return switchOrg(rest, { out, err });
+  if (cmd === 'leave') return leave(rest, { out, err });
   err(`ubel-console: unknown command "${cmd}"\n`);
   err(HELP);
   return 2;

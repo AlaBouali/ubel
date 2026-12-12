@@ -4,8 +4,8 @@
 //   credentials.js   $HOME/.ubel/console/<org_id>/credentials.json, one per joined organization, and current.json (the organization in use)
 //   report.js        canonical report → the `complete` body, and the whole push (then the machine's latest zip is replaced)
 //   baseline.js      the machine's latest zip from the console, in memory, as the baseline of the diffs
-//   cli.js           `ubel-console join <url>`, `list`, `switch <org_id>`
+//   cli.js           `ubel-console join <url>`, `list`, `switch <org_id>`, `leave <org_id>`
 export { MinervaClient, MinervaError, joinMachine, parseJoinUrl, sha256Hex, MAX_ZIP_BYTES } from './client.js';
-export { loadCredentials, saveCredentials, credentialsPath, isValidDomain, isValidOrgId, listOrgs, setCurrentOrg, currentOrgId } from './credentials.js';
+export { loadCredentials, saveCredentials, credentialsPath, isValidDomain, isValidOrgId, listOrgs, setCurrentOrg, leaveOrg, currentOrgId } from './credentials.js';
 export { reportToConsole, pushReport, buildCompletePayload, canonicalFromEntries, latestZipFromEntries } from './report.js';
 export { remoteBaseline, forgetLatest } from './baseline.js';
