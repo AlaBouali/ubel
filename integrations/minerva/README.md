@@ -18,4 +18,17 @@ ubel-console leave <org_id>    # leave an organization: its credentials are dele
 
 `leave` only forgets the credentials on this machine; the machine's API key is not revoked, so revoke it in the console (Settings > Access Tokens) to cut the machine off for good. If the organization was the current one, none is current afterwards and no report is sent until you `switch` or `join`.
 
+To update a watchlist without a full scan:
+
+```
+ubel-console sync asset                    # in a repository: its dependencies, to the asset of the folder
+ubel-console sync asset --asset-id <id>    # the same dependencies, to another repository asset
+ubel-console sync machine                  # this machine as an asset (its asset id is the machine id)
+```
+
+The console issues a new key (`POST /api/v1/refresh_watchlist`, with the machine's API key, the asset id and the machine id), and the packages go to the watchlist domain it names. Nothing is sent when it names none.
+
+- `sync asset` is for repositories / code bases only, not mobile, binary, MCP or other scans. It collects the dependencies of the current folder as `ubel-npm health` does (every ecosystem, no OS packages, so they must be installed), with no vulnerability lookup and no report, and fills the asset's `sca` list: the key's `scan_type` must be `sca`.
+- `sync machine` sends the packages of the machine's latest saved report, of the scan type the key names.
+
 If the console is unreachable or refuses a report, the scanner prints a warning and carries on: reports are always saved locally and the exit code does not change.

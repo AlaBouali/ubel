@@ -8,12 +8,16 @@
 //   ubel-console list              the organizations this machine joined; the current one is marked "(current)"
 //   ubel-console switch <org_id>   make another joined organization the current one
 //   ubel-console leave <org_id>    leave an organization: its credentials are deleted from this machine (the key is not revoked in the console)
+//   ubel-console sync asset        repositories only: collect this folder's dependencies (as `ubel-npm health` does) and send them to its watchlist
+//   ubel-console sync machine      send the packages of this machine's latest report to its watchlist again (its asset id is the machine id)
 //
 // Exit codes: 0 done · 1 the console refused or could not be reached, or the organization is not joined · 2 usage.
 import os from 'node:os';
-import { joinMachine, MinervaError, parseJoinUrl } from './client.js';
+import path from 'node:path';
+import { joinMachine, MinervaClient, MinervaError, parseJoinUrl } from './client.js';
 import { credentialsPath, credentialsDir, saveCredentials, loadCredentials, listOrgs, setCurrentOrg, leaveOrg, currentOrgId, isValidOrgId, legacyCredentialsPath } from './credentials.js';
-import { machineFor } from '../../sca/report_naming.js';
+import { machineFor, readAsset, ensureAsset, isValidAssetId } from '../../sca/report_naming.js';
+import { syncRepoWatchlist, syncMachineWatchlist } from './watchlist.js';
 import { getOSMetadata } from '../../sca/os_metadata.js';
 import { readPkg } from '../../canonical/common.js';
 
@@ -24,6 +28,9 @@ Usage:
   ubel-console list              List the organizations this machine joined; the current one is marked
   ubel-console switch <org_id>   Make another joined organization the current one
   ubel-console leave <org_id>    Leave an organization: delete its credentials from this machine
+  ubel-console sync asset [--asset-id <id>]
+                                 Send the dependencies of this repository to its watchlist
+  ubel-console sync machine      Send the packages of this machine to its watchlist again
   ubel-console --help            This text
 
 join:   <url> is the single-use invitation link shown by the console (Machines > Add a machine),
@@ -36,6 +43,11 @@ switch: <org_id> is an id shown by "list". While an organization is current, eve
 leave:  deletes the credentials of <org_id> from this machine; reports stop going to that console. If it was the current
         organization, none is current afterwards: use "switch" or "join". The machine's API key is NOT revoked by this: revoke it
         in the console (Settings > Access Tokens) to cut the machine off for good.
+sync:   gets a new watchlist key from the current organization's console and sends packages to the watchlist domain in the key.
+        asset:   for repositories / code bases only. Run it in the repository: its dependencies are collected as "ubel-npm health" does
+                 (every ecosystem, no OS packages; no vulnerability lookup, no report) and fill the asset's "sca" list. The asset is
+                 the folder's (.ubel/ubel_asset.json), or --asset-id.
+        machine: sends the packages of this machine's latest saved report, of the scan type the key names. No scan is run.
 `;
 
 const isLoopback = (host) => /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i.test(host);
@@ -147,14 +159,51 @@ function leave(args, { out, err }) {
   return 0;
 }
 
+const SYNC_USAGE = 'Usage: ubel-console sync asset [--asset-id <id>] | ubel-console sync machine';
+
+async function sync(args, { out, err, fetchImpl, cwd }) {
+  const [what, ...rest] = args;
+  const withId = what === 'asset' && rest.length === 2 && rest[0] === '--asset-id';
+  if (!['asset', 'machine'].includes(what) || (rest.length && !withId)) { err(SYNC_USAGE); return 2; }
+  if (withId && !isValidAssetId(rest[1])) { err(`ubel-console sync: "${rest[1]}" is not an asset id`); return 2; }
+
+  const creds = loadCredentials();
+  if (!creds) { err('ubel-console sync: this machine has not joined a console, or no organization is current. See "ubel-console list".'); return 1; }
+  const { machine_id } = machineFor();
+  if (!machine_id) { err('ubel-console sync: this machine has no id ($HOME/.ubel/ubel_machine.json cannot be written)'); return 1; }
+
+  let asset_id = machine_id;
+  if (what === 'asset') {
+    const ubelDir = path.join(cwd, '.ubel');
+    // an existing asset follows its folder as a scan would (another branch is another asset); none is created here
+    asset_id = withId ? rest[1].trim().toLowerCase() : readAsset(ubelDir) && ensureAsset(ubelDir)?.asset_id;
+    if (!asset_id) { err(`ubel-console sync: ${cwd} has no asset (.ubel/ubel_asset.json). Run it in a scanned repository, or give --asset-id <id>.`); return 1; }
+    if (asset_id === machine_id) { err('ubel-console sync: that asset is this machine: use "ubel-console sync machine".'); return 1; }
+  }
+
+  let r;
+  try {
+    const client = new MinervaClient(creds, { fetch: fetchImpl });
+    r = what === 'asset' ? await syncRepoWatchlist(client, { asset_id, machine_id }, cwd) : await syncMachineWatchlist(client, machine_id);
+  } catch (e) {
+    err(`ubel-console sync: ${e.message}`);
+    return 1;
+  }
+  if (!r.domain) out(`Nothing sent: the console's key names no watchlist domain for asset ${asset_id}.`);
+  else if (r.already) out(`${r.domain} already has this report of asset ${asset_id} (${r.scan_type}).`);
+  else out(`Watchlist synced: ${r.packages} package${r.packages === 1 ? '' : 's'} of asset ${asset_id} (${r.scan_type}) sent to ${r.domain}.`);
+  return 0;
+}
+
 /** @returns {Promise<number>} the exit code */
-export async function main(argv = process.argv.slice(2), { out = console.log, err = console.error, fetchImpl = globalThis.fetch } = {}) {
+export async function main(argv = process.argv.slice(2), { out = console.log, err = console.error, fetchImpl = globalThis.fetch, cwd = process.cwd() } = {}) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(HELP); return cmd ? 0 : 2; }
   if (cmd === 'join') return join(rest, { out, err, fetchImpl });
   if (cmd === 'list') return list(rest, { out, err });
   if (cmd === 'switch') return switchOrg(rest, { out, err });
   if (cmd === 'leave') return leave(rest, { out, err });
+  if (cmd === 'sync') return sync(rest, { out, err, fetchImpl, cwd });
   err(`ubel-console: unknown command "${cmd}"\n`);
   err(HELP);
   return 2;

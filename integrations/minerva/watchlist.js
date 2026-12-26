@@ -1,7 +1,11 @@
 'use strict';
 // integrations/minerva/watchlist.js — a finished report's packages → the watchlist named in the scan's UBEL-KEY.
 // What is sent: a text file with one purl or CPE per line (the client's updateWatchlist()).
+// It is sent when a report is pushed (sendToWatchlist()), and on demand by `ubel-console sync` (syncRepoWatchlist(), syncMachineWatchlist()).
+import fs from 'node:fs';
+import path from 'node:path';
 import { isObj } from '../../canonical/common.js';
+import { latestReportsRoot, reportFileName } from '../../sca/report_naming.js';
 import { keepsLatest } from './baseline.js';
 
 const OS_TYPES = new Set(['deb', 'rpm', 'apk']);
@@ -85,6 +89,67 @@ export function watchlistLines(canon) {
     }
   }
   return [...out];
+}
+
+// The dependencies of a repository, collected as `ubel-npm health` collects them: every ecosystem under the folder, no OS packages.
+// Only the collection: no vulnerability lookup and no report.
+async function repoLines(dir) {
+  const { NodeManager } = await import('../../sca/node_runner.js');   // the collectors are loaded only for a sync
+  const manager = new NodeManager();
+  await manager.getInstalled(dir, { full_stack: true, scan_os: false, scan_node: true, scan_scope: 'repository' });
+  return watchlistLines({ inventory: manager.inventoryData.map((c) => ({ component_id: c.id, details: c })) });
+}
+
+// The packages of the latest report of one scan type that this machine saved for an asset ($HOME/.ubel/latest_reports/<asset_id>/).
+async function reportLines(asset_id, tag) {
+  const file = path.join(latestReportsRoot(), asset_id, reportFileName('latest', tag, 'zip'));
+  if (!fs.existsSync(file)) throw new Error(`no ${tag} report of asset ${asset_id} on this machine: run a scan first`);
+  const { readZipEntry } = await import('../../sca/engine.js');   // imported here: the engine imports this module's importers
+  const data = readZipEntry(file, reportFileName('report', tag, 'json'));
+  if (!data) throw new Error(`${file} holds no ${tag} report`);
+  return watchlistLines(JSON.parse(data.toString('utf8')));
+}
+
+// Gets a new UBEL-KEY for the asset and sends it the lines of `linesFor(scan_type of the key)`. domain null: the key names no watchlist.
+async function sendWithNewKey(client, ids, linesFor) {
+  const { id, claims } = await client.refreshWatchlist(ids);
+  const { scan_type: tag, assigned_watchlist_domain: domain } = claims;
+  if (typeof domain !== 'string' || !domain.trim()) return { domain: null };
+  if (typeof tag !== 'string' || !keepsLatest(tag)) throw new Error(`the console's key names no scan type that goes to a watchlist (${JSON.stringify(tag ?? null)})`);
+  const lines = await linesFor(tag);
+  if (!lines.length) throw new Error(`there are no packages to send for asset ${ids.asset_id}`);
+  let already = false;
+  await client.updateWatchlist(id, lines, { onDuplicate: () => { already = true; } });
+  return { domain, scan_type: tag, packages: lines.length, already };
+}
+
+/**
+ * `ubel-console sync asset`, for repositories / code bases only: collects the dependencies of `dir` now (as `ubel-npm health` does) and sends
+ * them to the asset's `sca` list, with a new UBEL-KEY from the console. A key for any other scan type is refused. Throws when there is
+ * nothing it can send.
+ * @param {import('./client.js').MinervaClient} client
+ * @param {{asset_id:string, machine_id:string}} ids
+ * @param {string} dir  the repository
+ * @returns {Promise<{domain:string|null, scan_type?:string, packages?:number, already?:boolean}>} domain null: the key names no watchlist
+ */
+export async function syncRepoWatchlist(client, ids, dir) {
+  const lines = await repoLines(dir);
+  if (!lines.length) throw new Error(`no dependencies found in ${dir} (are they installed?)`);   // before the console is asked for a key
+  return sendWithNewKey(client, ids, (tag) => {
+    if (tag !== 'sca') throw new Error(`the console's key is for the "${tag}" list: "sync asset" only fills the "sca" list of a repository`);
+    return lines;
+  });
+}
+
+/**
+ * `ubel-console sync machine`: sends the packages of the machine's latest report, of the scan type the key names, with a new UBEL-KEY.
+ * Throws when there is nothing it can send.
+ * @param {import('./client.js').MinervaClient} client
+ * @param {string} machine_id  a valid id (it names a folder); as an asset, its asset id is the machine id
+ */
+export async function syncMachineWatchlist(client, machine_id) {
+  if (!fs.existsSync(path.join(latestReportsRoot(), machine_id))) throw new Error(`no report of asset ${machine_id} on this machine: run a scan first`);
+  return sendWithNewKey(client, { asset_id: machine_id, machine_id }, (tag) => reportLines(machine_id, tag));
 }
 
 /**

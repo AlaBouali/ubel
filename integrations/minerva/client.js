@@ -9,6 +9,7 @@
 //   GET  <presigned url>                        getZip()        that zip, kept in memory: the baseline of the diffs
 //   POST /api/v1/reports/{id}/latest-upload-url latestUploadUrl() presigned PUT that replaces the machine's latest zip
 //   GET  /api/v1/reports/{id}                   getReport()
+//   POST /api/v1/refresh_watchlist              refreshWatchlist() a new UBEL-KEY to sync an asset's watchlist outside a scan (`ubel-console sync`)
 //   POST /api/v1/machines/join/{token}          joinMachine()   no API key: the invitation link is the credential; sends the OS username, gets the org id, name and slug
 //   POST <watchlist>/v1/watchlist               updateWatchlist() the packages, to the domain named in the UBEL-KEY, with that key only
 //
@@ -222,15 +223,32 @@ export class MinervaClient {
   }
 
   /**
+   * Asks for a new `UBEL-KEY` to sync the watchlist of an asset outside a scan, with `UBEL-API-KEY`. For the machine itself, `asset_id` is
+   * the `machine_id`. The key is kept under the returned `id`: pass it to updateWatchlist().
+   * @param {{asset_id:string, machine_id:string}} ids
+   * @returns {Promise<{id:string, claims:object}>} claims: what the key says (scan_type, report_id, assigned_watchlist_domain, …)
+   */
+  async refreshWatchlist({ asset_id, machine_id }) {
+    const endpoint = 'POST /api/v1/refresh_watchlist';
+    const r = await retrying((left) => this.#json('POST', '/api/v1/refresh_watchlist', { asset_id, machine_id }, Math.min(API_TIMEOUT_MS, left)), { baseMs: this.retryBaseMs, limitMs: API_LIMIT_MS });
+    const key = r.json?.ubel_key || r.json?.token;
+    if (typeof key !== 'string' || !key) throw new MinervaError(`${endpoint}: the console answered without a ubel_key`, { status: r.status, body: r.json, endpoint });
+    const id = `refresh:${asset_id}`;
+    this.#scanKeys.set(id, key);
+    return { id, claims: claims(key) };
+  }
+
+  /**
    * Sends the packages (one purl or CPE per line) to the watchlist the scan's key names in `assigned_watchlist_domain`, with the header
    * `UBEL-KEY`. The API key is never sent. Nothing is sent unless the key gives a domain name.
    * A failure (no answer, or any error status but 401 / 403) is tried again, up to 3 attempts in 90 s, with jittered waits. An answer that the report
    * was already submitted (a repeat whose first answer was lost) is success.
    * @param {string} reportId
    * @param {string[]} lines
+   * @param {{onDuplicate?:() => void}} [o]  called when the watchlist answers that it already has the report
    * @returns {Promise<string|null>} the domain it went to; null when the key gives none
    */
-  async updateWatchlist(reportId, lines) {
+  async updateWatchlist(reportId, lines, { onDuplicate } = {}) {
     const key = this.#scanKeys.get(reportId);
     const domain = key && claims(key).assigned_watchlist_domain;
     if (typeof domain !== 'string' || !domain.trim()) return null;
@@ -245,6 +263,7 @@ export class MinervaClient {
       }), { attempts: 3, baseMs: this.retryBaseMs, jitter: true, limitMs: WATCHLIST_LIMIT_MS, retryable: (e) => e.status !== 401 && e.status !== 403 && !submitted(e) });
     } catch (e) {
       if (!submitted(e)) throw e;
+      onDuplicate?.();
     }
     return domain;
   }
