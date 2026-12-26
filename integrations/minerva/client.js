@@ -23,6 +23,9 @@ const API_TIMEOUT_MS = 30_000;
 const PUT_TIMEOUT_MS = 300_000;
 const KEEPALIVE_MS = 30 * 60_000;
 const WATCHLIST_TIMEOUT_MS = 60_000;
+// How long one call may take in all, attempts and pauses together: a server that does not answer must not hold up a scan (or an install).
+const API_LIMIT_MS = 45_000;
+const WATCHLIST_LIMIT_MS = 90_000;
 const LOOPBACK_RE = /^(localhost|127(\.\d{1,3}){3}|\[::1\])(:\d+)?$/i;   // the only hosts reached over plain http
 
 export class MinervaError extends Error {
@@ -70,15 +73,20 @@ async function request(url, { method, headers, body, timeoutMs, endpoint, fetchI
 const transient = (e) => e instanceof MinervaError && (e.status === 0 || [408, 425, 429, 500, 502, 504].includes(e.status) || (e.status === 503 && e.endpoint === 'PUT <bucket>'));
 // every call of a push is retried (all of them are safe to repeat): up to 5 attempts, waiting 1 s, 2 s, 4 s, 8 s (baseMs doubling, capped at 8 s).
 // With `jitter`, each wait is a random time between half of that and all of it, so machines that failed together do not all come back together.
-async function retrying(fn, { attempts = 5, baseMs = 1000, retryable = transient, jitter = false } = {}) {
+// With `limitMs`, `fn` gets the time that is left (its timeout must not exceed it), and there is no new attempt when too little would remain.
+async function retrying(fn, { attempts = 5, baseMs = 1000, retryable = transient, jitter = false, limitMs = Infinity } = {}) {
+  const deadline = Date.now() + limitMs;
   for (let i = 1; ; i++) {
-    try { return await fn(); } catch (e) {
+    try { return await fn(Math.max(deadline - Date.now(), baseMs)); } catch (e) {   // a late timer must not leave a timeout of 0 or less
       if (i >= attempts || !retryable(e)) throw e;
       const wait = Math.min(baseMs * 2 ** (i - 1), baseMs * 8);
-      await sleep(jitter ? (wait * (1 + Math.random())) / 2 : wait);
+      const pause = jitter ? (wait * (1 + Math.random())) / 2 : wait;
+      if (deadline - Date.now() - pause < baseMs) throw e;
+      await sleep(pause);
     }
   }
 }
+const timedOut = (e) => e?.cause?.name === 'TimeoutError';
 
 // The claims of a UBEL-KEY (its first part); {} when they cannot be read.
 function claims(key) {
@@ -108,11 +116,11 @@ export class MinervaClient {
 
   // POST /api/v1/reports/{id}/{action}, authenticated by the scan's key (read on every attempt: it may have been renewed).
   #scanPost(reportId, action, payload) {
-    return retrying(() => {
+    return retrying((left) => {
       const key = this.#scanKeys.get(reportId);
       if (!key) throw new MinervaError(`POST ${action}: the scan was not started`, { endpoint: `POST ${action}` });
-      return this.#json('POST', `/api/v1/reports/${encodeURIComponent(reportId)}/${action}`, payload, API_TIMEOUT_MS, { 'UBEL-KEY': key });
-    }, { baseMs: this.retryBaseMs });
+      return this.#json('POST', `/api/v1/reports/${encodeURIComponent(reportId)}/${action}`, payload, Math.min(API_TIMEOUT_MS, left), { 'UBEL-KEY': key });
+    }, { baseMs: this.retryBaseMs, limitMs: API_LIMIT_MS });
   }
 
   /**
@@ -122,10 +130,10 @@ export class MinervaClient {
    * @param {{asset_id:string, asset_name:string, report_id:string, scan_type:string, machine_id?:string, os_name?:string, os_version?:string}} scan
    * @returns {Promise<{created:boolean}>}
    */
-  async createScan(scan, { attempts, timeoutMs } = {}) {
+  async createScan(scan, { attempts, timeoutMs = API_TIMEOUT_MS } = {}) {
     // the console takes at most 80 characters of name: keep the end (the repository and branch)
     if (scan.asset_name?.length > 80) scan = { ...scan, asset_name: `…${scan.asset_name.slice(-79)}` };
-    const r = await retrying(() => this.#json('POST', '/api/v1/scans', scan, timeoutMs), { attempts, baseMs: this.retryBaseMs });
+    const r = await retrying((left) => this.#json('POST', '/api/v1/scans', scan, Math.min(timeoutMs, left)), { attempts, baseMs: this.retryBaseMs, limitMs: API_LIMIT_MS });
     const key = r.json?.ubel_key;
     if (typeof key !== 'string' || !key) throw new MinervaError('POST /api/v1/scans: the console answered without a ubel_key', { status: r.status, body: r.json, endpoint: 'POST /api/v1/scans' });
     this.#scanKeys.set(scan.report_id, key);
@@ -188,12 +196,12 @@ export class MinervaClient {
 
   /**
    * PUTs the zip (a Buffer, kept in memory) to the upload URL with the headers the console returned. When the scan's storage type is
-   * not `cloud`, the scan's `UBEL-KEY` goes too. The API key is never sent.
+   * not `cloud`, the scan's `UBEL-KEY` goes too. The API key is never sent. A PUT that timed out is not sent again.
    */
   putZip(upload, zip, reportId) {
     return retrying(async () => {
       await request(upload.url, { method: upload.method || 'PUT', headers: { ...upload.headers, ...this.#storageAuth(reportId), 'User-Agent': userAgent() }, body: zip, timeoutMs: PUT_TIMEOUT_MS, endpoint: 'PUT <bucket>', fetchImpl: this.fetch });
-    }, { baseMs: this.retryBaseMs });
+    }, { baseMs: this.retryBaseMs, retryable: (e) => transient(e) && !timedOut(e) });
   }
 
   /**
@@ -216,7 +224,7 @@ export class MinervaClient {
   /**
    * Sends the packages (one purl or CPE per line) to the watchlist the scan's key names in `assigned_watchlist_domain`, with the header
    * `UBEL-KEY`. The API key is never sent. Nothing is sent unless the key gives a domain name.
-   * A failure (no answer, or any error status but 401 / 403) is tried again, 3 attempts in all, with jittered waits. An answer that the report
+   * A failure (no answer, or any error status but 401 / 403) is tried again, up to 3 attempts in 90 s, with jittered waits. An answer that the report
    * was already submitted (a repeat whose first answer was lost) is success.
    * @param {string} reportId
    * @param {string[]} lines
@@ -231,10 +239,10 @@ export class MinervaClient {
     const url = `${LOOPBACK_RE.test(domain) ? 'http' : 'https'}://${domain}/v1/watchlist`;
     const submitted = (e) => e.status === 409 && /already submitted/i.test(e.message);
     try {
-      await retrying(() => request(url, {
+      await retrying((left) => request(url, {
         method: 'POST', headers: { 'UBEL-KEY': key, 'Content-Type': 'text/plain; charset=utf-8', 'User-Agent': userAgent(), Accept: 'application/json' },
-        body: `${lines.join('\n')}\n`, timeoutMs: WATCHLIST_TIMEOUT_MS, endpoint, fetchImpl: this.fetch,
-      }), { attempts: 3, baseMs: this.retryBaseMs, jitter: true, retryable: (e) => e.status !== 401 && e.status !== 403 && !submitted(e) });
+        body: `${lines.join('\n')}\n`, timeoutMs: Math.min(WATCHLIST_TIMEOUT_MS, left), endpoint, fetchImpl: this.fetch,
+      }), { attempts: 3, baseMs: this.retryBaseMs, jitter: true, limitMs: WATCHLIST_LIMIT_MS, retryable: (e) => e.status !== 401 && e.status !== 403 && !submitted(e) });
     } catch (e) {
       if (!submitted(e)) throw e;
     }
@@ -243,7 +251,7 @@ export class MinervaClient {
 
   /** @returns {Promise<{report_id:string, asset_id:string, machine_id:string|null, status:string, violate_policy:boolean, partial:boolean, block_reasons:string[], error:string|null, stats:object}>} */
   async getReport(reportId) {
-    return (await retrying(() => this.#json('GET', `/api/v1/reports/${encodeURIComponent(reportId)}`), { baseMs: this.retryBaseMs })).json;
+    return (await retrying((left) => this.#json('GET', `/api/v1/reports/${encodeURIComponent(reportId)}`, undefined, Math.min(API_TIMEOUT_MS, left)), { baseMs: this.retryBaseMs, limitMs: API_LIMIT_MS })).json;
   }
 }
 

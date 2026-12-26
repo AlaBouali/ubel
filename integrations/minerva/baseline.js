@@ -9,7 +9,7 @@
 // loader looks in the local history exactly as before.
 import path from 'node:path';
 import { startScan, scanSession } from './session.js';
-import { openReportId } from '../../sca/report_naming.js';
+import { openReportId, baseScaTag } from '../../sca/report_naming.js';
 import { loadCredentials } from './credentials.js';
 import { MinervaClient } from './client.js';
 
@@ -20,8 +20,11 @@ const cache = new Map();   // `${asset_id}.${tag}` → Promise<Buffer|null>: a s
 /** Forgets the downloaded latest (the scan just replaced it in the console). */
 export const forgetLatest = () => cache.clear();
 
-/** Firewall (install / check gate) reports run on every install: they are not kept in the console's latest, and have no cloud baseline. */
-export const keepsLatest = (tag) => /^[A-Za-z0-9_]{1,64}$/.test(String(tag)) && !String(tag).endsWith('_firewall');
+/**
+ * Firewall (install / check gate) reports run on every install, and their packages may never be installed: they are not kept in the console's
+ * latest, have no cloud baseline and do not go to the watchlist. Neither does a `ubel-resbom` of one (`<tag>_firewall_resbom`).
+ */
+export const keepsLatest = (tag) => /^[A-Za-z0-9_]{1,64}$/.test(String(tag)) && !baseScaTag(tag).endsWith('_firewall');
 
 async function download(creds, asset_id, tag) {
   try {
