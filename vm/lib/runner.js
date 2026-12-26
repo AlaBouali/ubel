@@ -11,12 +11,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { TOOL_VERSION } from '../../sca/info.js';
-import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../../sca/report_naming.js';
+import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, folderAssetName } from '../../sca/report_naming.js';
 import { loadPreviousReport } from '../../cloud/lib/previous_report.js';
 import { Reporter, runRules, SEVERITY_RANK } from './engine.js';
 import { generateHtmlReport, buildReportPayload } from './html_report.js';
 
 import { writeCanonical, writeBundle, nativeBaseline } from '../../canonical/index.js';
+import { startScan } from '../../integrations/minerva/session.js';
 const VALID_SEVERITIES = new Set(Object.keys(SEVERITY_RANK));
 
 class UsageError extends Error {}
@@ -89,7 +90,6 @@ async function runCli(spec, argv = process.argv.slice(2)) {
     return;
   }
 
-  provisionAssetAt(args.workingDir);
   const log = args.verbose ? (m) => console.log(m) : () => {};
 
   let prepared;
@@ -101,6 +101,7 @@ async function runCli(spec, argv = process.argv.slice(2)) {
     return;
   }
 
+  await startScan(spec.tag, args.workingDir, assetOptions(spec, args));
   const reporter = new Reporter(prepared.deps);
   try {
     await runRules(prepared.rules, prepared.ctx, reporter, { only: args.only, skip: args.skip, log });
@@ -182,13 +183,19 @@ function parseArgs(spec, argv) {
   return args;
 }
 
+// What the asset of a run is, besides the working folder: ubel-vm on the live machine is the machine; ubel-repo is the repository it audits.
+const assetOptions = (spec, args) => ({
+  machineIfNew: spec.tag === 'vm' && !args.root,
+  subject: spec.tag === 'repo' && args.path ? folderAssetName(args.path) : null,
+});
+
 async function writeReports(spec, reporter, meta, args, sameTarget) {
   const tag = spec.tag;
   const workingDir = args.workingDir ? path.resolve(args.workingDir) : process.cwd();
   const latestDir = path.join(workingDir, '.ubel', 'reports');
   fs.mkdirSync(latestDir, { recursive: true });
   const ts = reportTimestamp(new Date());
-  const asset = assetFor(tag, path.join(workingDir, '.ubel'));
+  const asset = assetFor(tag, path.join(workingDir, '.ubel'), undefined, assetOptions(spec, args));
   const zipPath = historyZipPath(ts, tag, asset.asset_id);
 
   // The asset folder can hold reports of several targets (hosts, clusters): only a report of the SAME target is a baseline.

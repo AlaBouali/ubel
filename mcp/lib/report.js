@@ -41,11 +41,11 @@ export function loadBaseline(workingDir, tag) {
  * @param {{tag:string, tool:string, meta:object, scan:{servers:object[], findings:object, notes:object, files:object[], scanned:object}, identity:string, workingDir:string, quiet?:boolean}} o
  *   scan.findings is a Findings object whose list is already filtered by --min-severity.
  */
-export async function writeReports({ tag, tool, meta, scan, identity, workingDir, quiet }) {
+export async function writeReports({ tag, tool, meta, scan, identity, subject, workingDir, quiet }) {
   const ts = reportTimestamp(new Date());
   const latestDir = path.join(workingDir, '.ubel', 'reports');
   fs.mkdirSync(latestDir, { recursive: true });
-  const asset = assetFor(tag, path.join(workingDir, '.ubel'));
+  const asset = assetFor(tag, path.join(workingDir, '.ubel'), undefined, { subject });
   const zipPath = historyZipPath(ts, tag, asset.asset_id);
   const jsonName = reportFileName('report', tag, 'json');
   const apps = scan.servers.map(s => ({ platform: 'mcp', ...s }));

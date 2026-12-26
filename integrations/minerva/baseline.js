@@ -8,6 +8,8 @@
 // No latest in the cloud, the machine has not joined, a firewall report, or the console is unreachable (short timeouts): null, and the
 // loader looks in the local history exactly as before.
 import path from 'node:path';
+import { startScan, scanSession } from './session.js';
+import { openReportId } from '../../sca/report_naming.js';
 import { loadCredentials } from './credentials.js';
 import { MinervaClient } from './client.js';
 
@@ -25,7 +27,12 @@ async function download(creds, asset_id, tag) {
   try {
     const c = new MinervaClient(creds);
     const url = await c.latestUrl({ asset_id, report_type: tag }, { timeoutMs: URL_TIMEOUT_MS });
-    return url ? await c.getZip(url, { timeoutMs: ZIP_TIMEOUT_MS }) : null;
+    if (!url) return null;
+    // the download needs the scan's key: the scanner started the scan already (this is a no-op then)
+    await startScan(tag, null, { creds, asset: { asset_id, asset_name: asset_id, machine_id: creds.machine_id } });
+    const report_id = openReportId(tag, asset_id);
+    const keyed = scanSession(report_id)?.client || c;
+    return await keyed.getZip(url, { timeoutMs: ZIP_TIMEOUT_MS, reportId: report_id });
   } catch { return null; }   // unreachable or refused: the local history decides
 }
 

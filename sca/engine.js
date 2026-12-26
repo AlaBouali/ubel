@@ -66,6 +66,7 @@ import { time } from "console";
 
 import { writeCanonical, writeBundle, nativeBaseline } from "../canonical/index.js";
 import { remoteBaseline } from "../integrations/minerva/baseline.js";
+import { startScan } from '../integrations/minerva/session.js';
 function safeJsonString(data, maxSizeMb = 100) {
   const json = JSON.stringify(data, null);
   if (json.length > maxSizeMb * 1024 * 1024) {
@@ -2527,6 +2528,34 @@ export class UbelEngineInstance {
     }
     
 
+    // Asset identity (ubel_asset.json, or the run-time --asset-id) — resolved before the
+    // report is built so its id, name and type go into the report itself (and from there
+    // into the SBOM and SARIF), and the same values file the zip.
+    // ubelRoot is the .ubel folder this scan reports into (docker: the cwd's .ubel via
+    // options.asset_ubel_dir — the scanned rootfs is throwaway). apt/dnf/yum ("os")
+    // use the machine id in $HOME/.ubel/ubel_machine.json instead. Every report also
+    // carries machine_id (the machine the scan ran on), whatever the asset is.
+    const identifyReport = () => {
+      const ubelRoot    = path.dirname(path.dirname(this.reportsLocation));
+      const historyMode = scaHistoryMode({ checkMode: this.checkMode, systemType: this.systemType, scanScope: options.scan_scope });
+      const osScan      = this.checkMode === "health" && !!(options.scan_os ?? options.os_scan) && options.scan_scope !== "container-image";
+      const asset       = assetFor(historyMode, options.asset_ubel_dir || ubelRoot, options.scan_scope, { machineTag: this.systemType === "linux", machineIfNew: osScan });
+      // resbom: the report stays the source SBOM's asset's (name, type, machine) unless the caller chose another asset id.
+      if (resbom?.asset) Object.assign(asset, resbom.asset);
+      // The file tag (sca, npm_firewall, licenses, secrets) — also the <tag> of the report id,
+      // and the JSON, HTML, SBOM and SARIF all carry the same report id.
+      const reportTag   = resbom ? resbom.report_tag : scaReportTag({ checkMode: this.checkMode, engine: this.engine, scanScope: options.scan_scope, dockerMode: options.docker_mode, scanOs: options.scan_os ?? options.os_scan, editorKind: options.editor_kind });
+      return { ubelRoot, asset, reportTag };
+    };
+    // The console's scan starts with the scan itself. A linux firewall starts it below, once the package manager (part of its tag) is known.
+    const linuxFirewall = !resbom && this.systemType === "linux" && this.checkMode !== "health";
+    const startConsoleScan = async () => {
+      if (is_script && !save_reports) return;   // no report is written
+      const { asset, reportTag } = identifyReport();
+      await startScan(reportTag, null, { asset, machineAsset: options.scan_scope === "developer_platform" });
+    };
+    if (!linuxFirewall) await startConsoleScan();
+
     // The timestamped zip is named <timestamp>.<tag>.zip and lands in
     // $HOME/.ubel/history/<asset_id>/ (see report_naming.js) — it is created at
     // write time, once the scan has actually produced reports.
@@ -2599,6 +2628,7 @@ export class UbelEngineInstance {
           // Report the concrete package manager (apt/dnf/yum), not the CLI
           // tool name — mirrors ubel_engine.py's _engine_name override.
           this.engine = manager.pkgManager;
+          await startConsoleScan();
         } else {
           purls         = manager.getLinuxPackages();
           reportContent = { system_info: manager.getOsInfo() };
@@ -3106,21 +3136,7 @@ export class UbelEngineInstance {
         }
       }
 
-      // Asset identity (ubel_asset.json, or the run-time --asset-id) — resolved before the
-      // report is built so its id, name and type go into the report itself (and from there
-      // into the SBOM and SARIF), and the same values file the zip.
-      // ubelRoot is the .ubel folder this scan reports into (docker: the cwd's .ubel via
-      // options.asset_ubel_dir — the scanned rootfs is throwaway). apt/dnf/yum ("os")
-      // use the machine id in $HOME/.ubel/ubel_machine.json instead. Every report also
-      // carries machine_id (the machine the scan ran on), whatever the asset is.
-      const ubelRoot    = path.dirname(path.dirname(this.reportsLocation));
-      const historyMode = scaHistoryMode({ checkMode: this.checkMode, systemType: this.systemType, scanScope: options.scan_scope });
-      const asset       = assetFor(historyMode, options.asset_ubel_dir || ubelRoot, options.scan_scope, { machineTag: this.systemType === "linux" });
-      // resbom: the report stays the source SBOM's asset's (name, type, machine) unless the caller chose another asset id.
-      if (resbom?.asset) Object.assign(asset, resbom.asset);
-      // The file tag (sca, npm_firewall, licenses, secrets) — also the <tag> of the report id,
-      // which is made once here so the JSON, HTML, SBOM and SARIF all carry the same one.
-      const reportTag   = resbom ? resbom.report_tag : scaReportTag({ checkMode: this.checkMode, engine: this.engine, scanScope: options.scan_scope, dockerMode: options.docker_mode, scanOs: options.scan_os ?? options.os_scan, editorKind: options.editor_kind });
+      const { ubelRoot, asset, reportTag } = identifyReport();
       const report_id   = generateReportId(reportTag, asset.asset_id);
 
       const finalJson = {
@@ -3352,7 +3368,7 @@ export class UbelEngineInstance {
       // "report" (report.<tag>.json, …) regardless of timestamp. The "latest"
       // copies above are intentionally left as plain files, unzipped.
       // Filed under the asset: history/<asset_id>/<timestamp>.<tag>.zip
-      // (asset and historyMode were resolved above, before the report was built).
+      // (the asset was resolved above, before the report was built).
       // Canonical report (schema 0.2.0): translation of the payload above — written beside the other reports, silent on stdout.
       const scanCli = (this.engine && this.engine !== TOOL_NAME) ? `ubel-${this.engine}` : `ubel-${String(reportTag).replace(/^licenses$/, "license")}`;
       const canonicalEntries = await writeCanonical({ payload: JSON.parse(jsonReportString), tag: reportTag, cli: scanCli, cwd: projectRoot, latestDir, atomicWrite: atomicWriteFile, log: () => {}, sequences: sequencesByComponent, previous: await loadPreviousReport(zipPath, reportTag) });

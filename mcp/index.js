@@ -19,7 +19,7 @@ import { SEVERITY_RANK, SEVERITIES } from '../mobile/lib/rules.js';
 import { Findings } from '../mobile/lib/findings.js';
 import { Notes, gap } from '../mobile/lib/coverage.js';
 import { parseFailOn, evaluateGate } from '../mobile/index.js';
-import { provisionAssetAt } from '../sca/report_naming.js';
+import { provisionAssetAt, targetsSubject } from '../sca/report_naming.js';
 import { clientSources, readClientConfigs } from './lib/clients.js';
 import { describeLaunch, parsePackageSpec } from './lib/launcher.js';
 import { checkServerConfig, displayTarget, redactUrl } from './lib/config_checks.js';
@@ -33,6 +33,7 @@ import { allProcesses, candidateEndpoints, describeProcess, matchProcesses, proc
 import { listeners } from './lib/procfs.js';
 import { loadBaseline, writeReports } from './lib/report.js';
 import { flattenFindings } from '../mobile/lib/report.js';
+import { startScan } from '../integrations/minerva/session.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
@@ -385,6 +386,8 @@ export async function runCli(mode) {
   const args = parseArgs(process.argv.slice(2), mode);
   const workingDir = args.workingDir ? path.resolve(args.workingDir) : process.cwd();
   provisionAssetAt(workingDir);
+  const subject = mode === 'server' && args.urls.length ? targetsSubject(args.urls) : null;
+  await startScan(M.tag, workingDir, { subject });
   const log = args.quiet ? () => {} : m => console.log(m);
   let scan;
   try { scan = await scanMcp(args, { log }); }
@@ -404,7 +407,7 @@ export async function runCli(mode) {
   const payload = await writeReports({
     tag: M.tag, tool: M.tool,
     meta: { generated_at: new Date().toISOString(), tool_version: TOOL_VERSION, min_severity: args.minSeverity, hidden_by_filter: everything.length - shown.length, gate },
-    scan, identity, workingDir, quiet: args.quiet,
+    scan, identity, subject, workingDir, quiet: args.quiet,
   });
 
   if (!args.quiet) {

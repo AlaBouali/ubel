@@ -15,6 +15,7 @@ import { runGcpChecks } from './checks/gcp-checks.js';
 import { runAzureChecks } from './checks/azure-checks.js';
 
 import { writeCanonical, writeBundle, nativeBaseline } from '../canonical/index.js';
+import { startScan } from '../integrations/minerva/session.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 
@@ -271,6 +272,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const providers = args.provider.split(',').map((p) => p.trim().toLowerCase());
   provisionAssetAt(args.workingDir); // asset id exists before any provider API call
+  await startScan('cloud', args.workingDir);
   const log = args.verbose ? (msg) => console.log(msg) : () => {};
 
   if (args.profile) process.env.AWS_PROFILE = args.profile;

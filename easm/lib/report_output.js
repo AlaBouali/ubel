@@ -10,7 +10,7 @@
 import fs from "fs";
 import path from "path";
 import { generateHtmlReport } from "./html_report.js";
-import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId } from "../../sca/report_naming.js";
+import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, targetsSubject } from "../../sca/report_naming.js";
 import { getGitMetadata } from "../../sca/git_info.js";
 import { getOSMetadata } from "../../sca/os_metadata.js";
 import { extractCveIds, loadPreviousReport } from "../../sca/engine.js";
@@ -170,7 +170,7 @@ export async function writeEasmReports(reportPayload, opts, { reportType, cliLab
   // and the files: $HOME/.ubel/history/<asset_id>/<timestamp>.<tag>.zip,
   // latest.<tag>.<ext>, and report.<tag>.<ext> inside the zip.
   const tag     = reportType === "easm_full" ? "easm" : reportType.replace(/^easm_/, "");
-  const asset   = assetFor(tag, path.join(workingDir, ".ubel"));
+  const asset   = assetFor(tag, path.join(workingDir, ".ubel"), undefined, { subject: targetsSubject(opts.domains ?? opts.targets ?? opts.hosts) });
   const zipPath = historyZipPath(ts, tag, asset.asset_id);
 
   // Identity goes into the report itself (JSON + HTML) — on a copy, so the

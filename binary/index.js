@@ -33,9 +33,10 @@ import { SEVERITY_RANK, SEVERITIES } from '../mobile/lib/rules.js';
 import { buildPayload, buildHtml, flattenFindings } from '../mobile/lib/report.js';
 import { parseFailOn, evaluateGate, diffReports, reportIdentity } from '../mobile/index.js';
 import { loadPreviousReport } from '../cloud/lib/previous_report.js';
-import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../sca/report_naming.js';
+import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId } from '../sca/report_naming.js';
 
 import { writeCanonical, writeBundle, restoreNative, nativeBaseline } from '../canonical/index.js';
+import { startScan } from '../integrations/minerva/session.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 const TAG = 'binary';
@@ -470,7 +471,7 @@ async function writeReports(meta, scan, notes, args) {
   const workingDir = args.workingDir ? path.resolve(args.workingDir) : process.cwd();
   const latestDir = path.join(workingDir, '.ubel', 'reports');
   fs.mkdirSync(latestDir, { recursive: true });
-  const asset = assetFor(TAG, path.join(workingDir, '.ubel'));
+  const asset = assetFor(TAG, path.join(workingDir, '.ubel'), undefined, { subject: path.basename(args.file) });
   const zipPath = historyZipPath(ts, TAG, asset.asset_id);
   const jsonName = reportFileName('report', TAG, 'json');
   const base = {
@@ -495,7 +496,7 @@ export async function main() {
   const args = parseArgs(process.argv.slice(2));
   const file = path.resolve(args.file);
   if (!fs.existsSync(file)) { console.error(`File not found: ${file}`); process.exitCode = 1; return; }
-  provisionAssetAt(args.workingDir);
+  await startScan(TAG, args.workingDir, { subject: path.basename(file) });
   let scan;
   try { scan = scanBinary(file, { maxSizeMb: args.maxSizeMb }); }
   catch (e) { console.error(`[ubel-binary] ${e.message}`); process.exitCode = 1; return; }

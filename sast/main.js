@@ -26,6 +26,7 @@ import {
   getCwesForMalwareClass,
   summarizeCompliance,
 } from '../sca/compliance_mappings.js';
+import { startScan } from '../integrations/minerva/session.js';
 
 // ─── Console-printing helpers ──────────────────────────────────────────────────
 // Findings come from an LLM and any field can be missing. The HTML generator
@@ -710,7 +711,8 @@ function runAnalyzeCommand(args) {
   ensureUbelIgnoreFiles(opts.workingDir, { notify: true });
   provisionAssetAt(opts.workingDir); // the asset id exists before the first LLM call, not only once the report is written
 
-  analyzeSast([], opts)
+  startScan('sast', opts.workingDir)
+    .then(() => analyzeSast([], opts))
     .then(results => writeAnalyzeReports(results, opts))
     .then(({ shouldFail }) => process.exit(shouldFail ? 1 : 0))
     .catch(e => {
@@ -809,7 +811,8 @@ function runMalwareCommand(args) {
   ensureUbelIgnoreFiles(opts.workingDir, { notify: true });
   provisionAssetAt(opts.workingDir);
 
-  analyzeMalware([], opts)
+  startScan('malware', opts.workingDir)
+    .then(() => analyzeMalware([], opts))
     .then(results => writeMalwareReports(results, opts))
     .then(({ shouldFail }) => process.exit(shouldFail ? 1 : 0))
     .catch(e => {
@@ -964,6 +967,7 @@ export async function main(programmaticOptions) {
     // .ubel/ is only created when reports are saved, so a caller that passes
     // save_reports: false (a pure in-memory scan) gets no changes to its tree.
     if (save_reports) { ensureUbelIgnoreFiles(opts.workingDir); provisionAssetAt(opts.workingDir); }
+    if (save_reports) await startScan(mode === "malware" ? 'malware' : 'sast', opts.workingDir);
 
     if (mode === "malware") {
       const results = await analyzeMalware([], opts);

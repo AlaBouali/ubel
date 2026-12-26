@@ -25,6 +25,7 @@ import { loadPreviousReport } from '../cloud/lib/previous_report.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../sca/report_naming.js';
 
 import { writeCanonical, writeBundle, restoreNative, nativeBaseline, observationDiffs } from '../canonical/index.js';
+import { startScan } from '../integrations/minerva/session.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 const TAG = 'package';
@@ -229,6 +230,7 @@ export async function scanPackage(opts) {
 export async function main() {
   const args = parseArgs(process.argv.slice(2));
   provisionAssetAt(args.workingDir);
+  await startScan(TAG, args.workingDir);
   let scan;
   try { scan = await scanPackage(args); }
   catch (e) { console.error(`[ubel-package] ${e.message}`); process.exitCode = 1; return; }

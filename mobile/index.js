@@ -28,9 +28,10 @@ import { Findings } from './lib/findings.js';
 import { SEVERITY_RANK, SEVERITIES } from './lib/rules.js';
 import { buildPayload, buildHtml, complianceForMobileFinding, isMisconfigurationFinding, isSecretFinding, isVulnerabilityFinding, flattenFindings } from './lib/report.js';
 import { loadPreviousReport } from '../cloud/lib/previous_report.js';
-import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAssetAt } from '../sca/report_naming.js';
+import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId } from '../sca/report_naming.js';
 
 import { writeCanonical, writeBundle, restoreNative, nativeBaseline } from '../canonical/index.js';
+import { startScan } from '../integrations/minerva/session.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 const TAG = 'mobile';
@@ -413,12 +414,15 @@ async function resolveDependencies(scan, notes, args) {
   await addThreatIntel();
 }
 
+// The asset of a mobile scan: the app id (the file name when the package states none).
+const appSubject = (scan, file) => [...new Set(scan.apps.map(a => a.package || a.bundle_id).filter(Boolean))].sort().join(', ') || path.basename(file);
+
 async function writeReports(meta, scan, notes, args) {
   const ts = reportTimestamp(new Date());
   const workingDir = args.workingDir ? path.resolve(args.workingDir) : process.cwd();
   const latestDir = path.join(workingDir, '.ubel', 'reports');
   fs.mkdirSync(latestDir, { recursive: true });
-  const asset = assetFor(TAG, path.join(workingDir, '.ubel'));
+  const asset = assetFor(TAG, path.join(workingDir, '.ubel'), undefined, { subject: appSubject(scan, args.file) });
   const zipPath = historyZipPath(ts, TAG, asset.asset_id);
   const jsonName = reportFileName('report', TAG, 'json');
 
@@ -443,7 +447,6 @@ export async function main() {
   const args = parseArgs(process.argv.slice(2));
   const file = path.resolve(args.file);
   if (!fs.existsSync(file)) { console.error(`File not found: ${file}`); process.exitCode = 1; return; }
-  provisionAssetAt(args.workingDir);
   const log = args.verbose ? m => console.log(m) : () => {};
   // ubel-binary's component reader, for the libraries inside the package. Loaded here rather than imported at the top: ubel-binary imports this
   // module, and a failure to load it must not stop the scan — it becomes a coverage gap below instead.
@@ -453,6 +456,7 @@ export async function main() {
   let scan;
   try { scan = scanPackage(file, { maxEntryMb: args.maxEntryMb, log, nativeScanner }); }
   catch (e) { console.error(`[ubel-mobile] ${e.message}`); process.exitCode = 1; return; }
+  await startScan(TAG, args.workingDir, { subject: appSubject(scan, file) });
   if (nativeLoadError) gap(scan.notes, `ubel-binary's component reader could not be loaded (${nativeLoadError}); components bundled in the native libraries were not looked up.`);
 
   if (args.online) {

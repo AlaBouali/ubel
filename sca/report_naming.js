@@ -55,8 +55,8 @@
 // Asset identity: every .ubel/ folder a scan writes into holds a
 // ubel_asset.json ({ "asset_id": "<32 hex>", "asset_name": "<readable>",
 // "created_at": "<iso>" }), created when a CLI starts (every ubel-* CLI creates it if it
-// doesn't exist; `ubel-* init` does so explicitly and prints it) — see provisionAsset(); the id never changes. An id is
-// a random UUID v4 without hyphens (32 hex characters). Zips are filed under the asset's
+// doesn't exist; `ubel-* init` does so explicitly and prints it) — see provisionAsset(). A new asset is named by what was
+// scanned and its id is that name's UUID (see "Identity of new assets" below); an older id never changes. Zips are filed under the asset's
 // id — history/<asset_id>/ — so assets sharing one history folder stay
 // apart, and the id, name and type are written into each report's own metadata
 // (and into the SBOM / SARIF output) so a zip that is moved or renamed still says
@@ -89,7 +89,8 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { randomUUID } from "crypto";
+import { isIP } from "net";
+import { randomUUID, createHash } from "crypto";
 
 const pad = (n) => String(n).padStart(2, "0");
 
@@ -351,6 +352,78 @@ function deriveAssetName(ubelDir) {
   return path.basename(dir) || os.hostname();
 }
 
+// ── Identity of new assets ──────────────────────────────────────────────────
+// A new asset is named after what was scanned, and its id is the UUID (v5) of that name. An asset file from before (any
+// id that is not the UUID of its name, including one set by hand) is kept exactly as it is.
+
+const UUID_NAMESPACE_URL = "6ba7b8119dad11d180b400c04fd430c8";
+
+/** UUID v5 of `name`, without hyphens. */
+export function assetIdFromName(name) {
+  const h = createHash("sha1").update(Buffer.from(UUID_NAMESPACE_URL, "hex")).update(String(name), "utf8").digest().subarray(0, 16);
+  h[6] = (h[6] & 0x0f) | 0x50;
+  h[8] = (h[8] & 0x3f) | 0x80;
+  return h.toString("hex");
+}
+
+function readGitBranch(dir) {
+  for (let d = path.resolve(dir), guard = 0; guard < 64; guard++) {
+    const dotGit = path.join(d, ".git");
+    try {
+      let gitDir = dotGit;
+      if (fs.statSync(dotGit).isFile()) gitDir = path.resolve(d, fs.readFileSync(dotGit, "utf-8").match(/^gitdir:\s*(.+)$/m)[1].trim());
+      const head = fs.readFileSync(path.join(gitDir, "HEAD"), "utf-8").match(/^ref:\s*refs\/heads\/(.+?)\s*$/m);
+      // detached HEAD (CI checkouts): the branch the CI names
+      return head ? head[1] : (process.env.CI_COMMIT_REF_NAME || process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || null);
+    } catch { /* no usable .git here */ }
+    const parent = path.dirname(d);
+    if (parent === d) break;
+    d = parent;
+  }
+  return null;
+}
+
+/** `<git origin url>#<branch>` of a folder, else the folder's name. Credentials in the url are dropped. */
+export function folderAssetName(dir) {
+  const full = path.resolve(dir);
+  if (path.basename(full) === "extensions") {
+    const editor = EDITOR_DOT_DIRS[path.basename(path.dirname(full))];
+    if (editor) return `${editor}_extensions`;
+  }
+  try {
+    const url = (readGitOriginUrl(full) || "").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1").replace(/\/+$/, "").replace(/\.git$/i, "");
+    if (url) {
+      const branch = readGitBranch(full);
+      return branch ? `${url}#${branch}` : url;
+    }
+  } catch { /* not a git checkout, or no origin */ }
+  return path.basename(full) || os.hostname();
+}
+
+// The root domain (or the IP / CIDR) of one EASM target: a domain, url, host or host:port.
+function rootTarget(target) {
+  let h = String(target).trim().toLowerCase();
+  if (isIP(h) || /^[0-9a-f.:]+\/\d+$/.test(h)) return h;
+  try { h = new URL(h.includes("://") ? h : `http://${h}`).hostname; } catch { /* keep as given */ }
+  h = h.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (isIP(h)) return h;
+  const parts = h.split(".");
+  // two-level suffixes such as co.uk or com.tn
+  const n = parts.length > 2 && parts.at(-1).length === 2 && ["co", "com", "net", "org", "gov", "edu", "ac"].includes(parts.at(-2)) ? 3 : 2;
+  return parts.slice(-n).join(".");
+}
+
+/** The asset name of a list of targets: their root domains / IPs, sorted. null when there is none. */
+export const targetsSubject = (targets) => [...new Set((targets || []).map(rootTarget).filter(Boolean))].sort().join(", ") || null;
+
+const isDerivedAsset = (a) => typeof a.asset_name === "string" && a.asset_id === assetIdFromName(a.asset_name);
+
+/** True when the folder has an asset that was not named by the rules above: it is kept. */
+function hasOldAsset(ubelDir) {
+  const a = readAssetFile(path.join(ubelDir, ASSET_FILE_NAME));
+  return !!a && !isDerivedAsset(a);
+}
+
 function readAssetFile(file, spec = ASSET_SPEC) {
   try {
     const j = JSON.parse(fs.readFileSync(file, "utf-8"));
@@ -437,6 +510,14 @@ export function ensureAsset(ubelDir, spec = ASSET_SPEC) {
     let existing = readAssetFile(file, spec);
     if (existing) {
       if (spec === MACHINE_SPEC) return pick(existing); // machine file: id only, no name to backfill
+      // a new-style asset follows its folder: another branch is another asset
+      if (isDerivedAsset(existing)) {
+        const name = folderAssetName(path.dirname(path.resolve(ubelDir)));
+        if (name === existing.asset_name) return pick(existing);
+        existing = { ...existing, asset_id: assetIdFromName(name), asset_name: name };
+        writeAtomic(file, serialize(existing, spec));
+        return pick(existing);
+      }
       if (typeof existing.asset_name === "string" && existing.asset_name.trim()) return pick(existing);
       existing.asset_name = deriveAssetName(ubelDir); // backfill: id untouched
       writeAtomic(file, serialize(existing, spec));
@@ -444,9 +525,10 @@ export function ensureAsset(ubelDir, spec = ASSET_SPEC) {
     }
 
     fs.mkdirSync(ubelDir, { recursive: true });
+    const name  = spec === MACHINE_SPEC ? os.hostname() : folderAssetName(path.dirname(path.resolve(ubelDir)));
     const fresh = {
-      asset_id:   generateAssetId(),
-      asset_name: deriveAssetName(ubelDir),
+      asset_id:   spec === MACHINE_SPEC ? generateAssetId() : assetIdFromName(name),
+      asset_name: name,
       created_at:   new Date().toISOString(),
     };
     // First machine file on a machine that already has a machine tag in the old place
@@ -683,8 +765,29 @@ export const NIL_ASSET_ID = "0".repeat(32);
  * @param {string|null} assetId  the scan's asset id, or null when the scan has no asset
  */
 export function generateReportId(tag, assetId) {
-  const asset = assetId ? String(assetId).trim().toLowerCase() : NIL_ASSET_ID;
-  return `${REPORT_ID_PREFIX}-${sanitizeReportTag(tag)}-${asset}-${randomUUID().replace(/-/g, "")}`;
+  const key = openKey(tag, assetId);
+  const open = openIds.get(key);
+  const id = open?.reserved ? open.id : newReportId(tag, assetId);
+  openIds.set(key, { id, reserved: false });
+  return id;
+}
+
+// The id of the report being written, per tag and asset: the console integration can need it before the scanner makes it.
+const openIds = new Map();   // `${tag}.${asset}` → { id, reserved }
+const assetPart = (assetId) => (assetId ? String(assetId).trim().toLowerCase() : NIL_ASSET_ID);
+const openKey = (tag, assetId) => `${sanitizeReportTag(tag)}.${assetPart(assetId)}`;
+const newReportId = (tag, assetId) => `${REPORT_ID_PREFIX}-${sanitizeReportTag(tag)}-${assetPart(assetId)}-${randomUUID().replace(/-/g, "")}`;
+
+/** The id of the report of `tag` and `assetId` being written; reserves one for generateReportId() when there is none yet. */
+export function openReportId(tag, assetId) {
+  const key = openKey(tag, assetId);
+  if (!openIds.has(key)) openIds.set(key, { id: newReportId(tag, assetId), reserved: true });
+  return openIds.get(key).id;
+}
+
+/** Forgets the id of a report that is done, so the next scan gets a new one. */
+export function closeReportId(reportId) {
+  for (const [key, open] of openIds) if (open.id === reportId) openIds.delete(key);
 }
 
 const REPORT_ID_PARTS_RE = new RegExp(
@@ -794,21 +897,26 @@ export function machineFor() {
  *        isn't "os" (ubel-apt / -dnf / -yum health scans)
  * @returns {{asset_id: string|null, asset_name: string|null, asset_type: string, machine_id: string|null}}
  */
-export function assetFor(mode, ubelDir, scanScope, { machineTag = false } = {}) {
+export function assetFor(mode, ubelDir, scanScope, { machineTag = false, machineIfNew = false, subject = null } = {}) {
   const asset_type = assetTypeFor(mode, scanScope);
-  const isMachine  = mode === "os" || machineTag;
+  // machineIfNew (OS scans, ubel-vm without --root) and subject (EASM target, app id, binary name) apply to new assets
+  // only: a folder with an asset from before keeps it.
+  const old = (machineIfNew || !!subject) && hasOldAsset(ubelDir);
+  const isMachine  = mode === "os" || machineTag || mode === "runtime" || scanScope === "developer_platform" || (machineIfNew && !old);
   const spec = isMachine ? MACHINE_SPEC : ASSET_SPEC;
   const dir  = isMachine ? machineUbelDir() : ubelDir;
   const machine = machineFor();
 
   if (runtimeAssetId) {
     const stored = readAssetFile(path.join(dir, spec.file), spec);
-    const asset_name = stored && stored.asset_id === runtimeAssetId
+    const asset_name = subject && !old ? subject : stored && stored.asset_id === runtimeAssetId
       && typeof stored.asset_name === "string" && stored.asset_name.trim()
       ? stored.asset_name
       : deriveAssetName(dir);
     return { asset_id: runtimeAssetId, asset_name, asset_type, ...machine };
   }
+
+  if (subject && !old && !isMachine) return { asset_id: assetIdFromName(subject), asset_name: subject, asset_type, ...machine };
 
   // The machine file was just ensured by machineFor(); don't write it twice.
   const asset = isMachine

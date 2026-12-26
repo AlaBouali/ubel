@@ -3,18 +3,19 @@
 //
 // The scanner has the zip IN MEMORY (a Buffer from sca/zip_writer.js buildZip) and the canonical report as one of its entries; both go
 // to the console without being read back from disk:
-//   1. POST /api/v1/scans                       asset + `in_progress` report
+//   1. POST /api/v1/scans                       asset + `in_progress` report (first sent when the scan starts: ./session.js)
 //   2. POST /api/v1/reports/{id}/upload-url     size + sha256 of the Buffer
 //   3. PUT  <presigned url>                     the Buffer
-//   4. POST /api/v1/reports/{id}/complete       verdict + numbers computed here from the canonical report
-//   5. (machines only) the report's JSON, zipped alone, replaces the machine's latest zip for this asset + report type
+//   4. (machines only) the report's JSON, zipped alone, replaces the machine's latest zip for this asset + report type
 //                                               — the baseline the next scan's diffs are made against (see ./baseline.js)
+//   5. POST /api/v1/reports/{id}/complete       verdict + numbers computed here from the canonical report
 import os from 'node:os';
 import { isObj } from '../../canonical/common.js';
 import { MinervaClient, MinervaError, MAX_ZIP_BYTES, sha256Hex } from './client.js';
 import { loadCredentials } from './credentials.js';
 import { forgetLatest, keepsLatest } from './baseline.js';
 import { buildZip } from '../../sca/zip_writer.js';
+import { scanSession, endScan } from './session.js';
 
 const ASSET_ID_RE = /^[0-9a-f]{32}$/;
 const CANONICAL_ENTRY_RE = /^report\.([A-Za-z0-9_]+)\.json$/;
@@ -72,44 +73,52 @@ function blockReasons(canon, violating) {
 /**
  * Pushes one report. Resolves `{ ok:true, status }` or `{ ok:false, step, error }`; never throws (a scan must not fail because a console is
  * down), and says nothing about it itself: the caller decides what to print.
- * After `complete`, a machine's key also replaces the machine's latest zip (best effort: a failure is `latest_error`, the push is still ok).
+ * Before `complete`, a machine's key also replaces the machine's latest zip (best effort: a failure is `latest_error`, the push is still ok).
  * @param {{zip:Buffer, canon:object, entries?:object[], creds:{domain:string, scheme?:string, token:string, machine_id?:string|null}, client?:MinervaClient}} o
  */
 export async function pushReport({ zip, canon, entries, creds, client }) {
   let step = 'prepare';
+  let stopKeepAlive;
   try {
     const si = canon.metadata?.scan_info || {};
     if (!ASSET_ID_RE.test(String(si.asset_id ?? ''))) throw new Error('the report has no valid asset_id (32 hex characters)');
     if (!si.report_id) throw new Error('the report has no report_id');
     if (!zip.length || zip.length > MAX_ZIP_BYTES) throw new Error(`the zip is ${zip.length} bytes; the console accepts 1..${MAX_ZIP_BYTES}`);
-    const c = client || new MinervaClient(creds);
+    const session = scanSession(si.report_id);   // started with the scan
+    const c = client || session?.client || new MinervaClient(creds);
     const env = canon.metadata?.environment || {};
 
     step = 'scans';
-    await c.createScan({
-      asset_id: si.asset_id, asset_name: si.asset_name || si.asset_id, report_id: si.report_id,
+    const payload = buildCompletePayload(canon, zip.length);
+    const latest = latestZipFromEntries(entries);
+    const scan = session?.scan ?? {
+      asset_id: si.asset_id, asset_name: si.asset_name || si.asset_id, report_id: si.report_id, scan_type: latest?.tag ?? payload.type,
       ...(si.machine_id ? { machine_id: si.machine_id } : {}),
       os_name: env.os_name || os.type(), os_version: env.os_version || os.release(),
-    });
+    };
+    await c.createScan(scan);
+    if (!session) stopKeepAlive = c.keepAlive(scan);
     step = 'upload-url';
     const upload = await c.uploadUrl(si.report_id, { size: zip.length, sha256: sha256Hex(zip) });
     step = 'upload';
-    await c.putZip(upload, zip);
-    step = 'complete';
-    const done = await c.complete(si.report_id, buildCompletePayload(canon, zip.length));
+    await c.putZip(upload, zip, si.report_id);
     let latest_error;
-    const latest = creds.machine_id ? latestZipFromEntries(entries) : null;
-    if (latest && keepsLatest(latest.tag)) {
+    if (creds.machine_id && latest && keepsLatest(latest.tag)) {
       step = 'latest';
       try {
         const up = await c.latestUploadUrl(si.report_id, { report_type: latest.tag, size: latest.zip.length, sha256: sha256Hex(latest.zip) });
-        await c.putZip(up, latest.zip);
+        await c.putZip(up, latest.zip, si.report_id);
         forgetLatest();
       } catch (e) { latest_error = e.message; }
     }
+    step = 'complete';
+    const done = await c.complete(si.report_id, payload);
     return { ok: true, status: done?.status ?? null, report_id: si.report_id, ...(latest_error ? { latest_error } : {}) };
   } catch (e) {
     return { ok: false, step, error: e instanceof MinervaError || e instanceof Error ? e.message : String(e) };
+  } finally {
+    stopKeepAlive?.();
+    endScan(canon.metadata?.scan_info?.report_id);
   }
 }
 

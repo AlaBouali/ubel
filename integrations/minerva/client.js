@@ -7,12 +7,12 @@
 //   POST /api/v1/reports/{id}/complete          complete()      the verdict and the numbers; the console never opens the zip
 //   POST /api/v1/scans  (no report_id)          latestUrl()     presigned GET of this machine's latest zip for an asset + report type, if any
 //   GET  <presigned url>                        getZip()        that zip, kept in memory: the baseline of the diffs
-//   POST /api/v1/reports/{id}/latest-upload-url latestUploadUrl() presigned PUT that replaces the machine's latest zip (after complete)
+//   POST /api/v1/reports/{id}/latest-upload-url latestUploadUrl() presigned PUT that replaces the machine's latest zip
 //   GET  /api/v1/reports/{id}                   getReport()
 //   POST /api/v1/machines/join/{token}          joinMachine()   no API key: the invitation link is the credential; sends the OS username, gets the org id, name and slug
 //
-// Every call but join sends `UBEL-API-KEY: <token>`. Redirects are never followed on a call that carries the key (a redirect would
-// re-send it somewhere else): a 3xx is an error that names the Location.
+// Starting a scan sends `UBEL-API-KEY` and returns the scan's `UBEL-KEY`, which the upload-url and complete calls send.
+// Redirects are never followed on a call that carries a key: a 3xx is an error that names the Location.
 import crypto from 'node:crypto';
 import { baseUrl } from './credentials.js';
 import { readPkg } from '../../canonical/common.js';
@@ -20,6 +20,7 @@ import { readPkg } from '../../canonical/common.js';
 export const MAX_ZIP_BYTES = 33554432;   // upload-url accepts 1..32 MiB
 const API_TIMEOUT_MS = 30_000;
 const PUT_TIMEOUT_MS = 300_000;
+const KEEPALIVE_MS = 30 * 60_000;
 
 export class MinervaError extends Error {
   /** @param {string} message @param {{status?:number, body?:any, endpoint?:string, cause?:Error}} [o] */
@@ -74,7 +75,14 @@ async function retrying(fn, { attempts = 5, baseMs = 1000 } = {}) {
   }
 }
 
+// The storage_type claim of a UBEL-KEY; 'cloud' when it cannot be read.
+function storageType(key) {
+  try { return JSON.parse(Buffer.from(String(key).split('.')[0], 'base64').toString('utf8')).storage_type || 'cloud'; } catch { return 'cloud'; }
+}
+
 export class MinervaClient {
+  #scanKeys = new Map();   // report_id → UBEL-KEY
+
   /** @param {{domain:string, scheme?:string, token:string}} creds @param {{fetch?:typeof fetch, retryBaseMs?:number}} [opts] */
   constructor(creds, { fetch: fetchImpl = globalThis.fetch, retryBaseMs = 1000 } = {}) {
     if (!creds?.domain || !creds?.token) throw new Error('MinervaClient needs a domain and a token');
@@ -84,23 +92,45 @@ export class MinervaClient {
     this.retryBaseMs = retryBaseMs;
   }
 
-  #json(method, apiPath, payload, timeoutMs = API_TIMEOUT_MS) {
+  #json(method, apiPath, payload, timeoutMs = API_TIMEOUT_MS, auth = { 'UBEL-API-KEY': this.token }) {
     const endpoint = `${method} ${apiPath}`;
-    const headers = { 'UBEL-API-KEY': this.token, 'User-Agent': userAgent(), Accept: 'application/json' };
+    const headers = { ...auth, 'User-Agent': userAgent(), Accept: 'application/json' };
     let body;
     if (payload !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(payload); }
     return request(`${this.base}${apiPath}`, { method, headers, body, timeoutMs, endpoint, fetchImpl: this.fetch });
   }
 
+  // POST /api/v1/reports/{id}/{action}, authenticated by the scan's key (read on every attempt: it may have been renewed).
+  #scanPost(reportId, action, payload) {
+    return retrying(() => {
+      const key = this.#scanKeys.get(reportId);
+      if (!key) throw new MinervaError(`POST ${action}: the scan was not started`, { endpoint: `POST ${action}` });
+      return this.#json('POST', `/api/v1/reports/${encodeURIComponent(reportId)}/${action}`, payload, API_TIMEOUT_MS, { 'UBEL-KEY': key });
+    }, { baseMs: this.retryBaseMs });
+  }
+
   /**
    * Starts a scan: creates the asset when it does not exist and an `in_progress` report. 201 new report, 200 an identical retry.
-   * 400 invalid body · 401 bad / revoked key · 403 role (an auditor token is read-only) · 409 `report_id` already used for something else.
-   * @param {{asset_id:string, asset_name:string, report_id:string, machine_id?:string, os_name?:string, os_version?:string}} scan
+   * 400 invalid body · 401 bad / revoked key · 403 role (an auditor token is read-only) · 409 `report_id` already used for something else, or another
+   * scan of this type is in progress. Sending it again while in progress renews the scan's key.
+   * @param {{asset_id:string, asset_name:string, report_id:string, scan_type:string, machine_id?:string, os_name?:string, os_version?:string}} scan
    * @returns {Promise<{created:boolean}>}
    */
-  async createScan(scan) {
-    const r = await retrying(() => this.#json('POST', '/api/v1/scans', scan), { baseMs: this.retryBaseMs });
+  async createScan(scan, { attempts, timeoutMs } = {}) {
+    // the console takes at most 80 characters of name: keep the end (the repository and branch)
+    if (scan.asset_name?.length > 80) scan = { ...scan, asset_name: `…${scan.asset_name.slice(-79)}` };
+    const r = await retrying(() => this.#json('POST', '/api/v1/scans', scan, timeoutMs), { attempts, baseMs: this.retryBaseMs });
+    const key = r.json?.ubel_key;
+    if (typeof key !== 'string' || !key) throw new MinervaError('POST /api/v1/scans: the console answered without a ubel_key', { status: r.status, body: r.json, endpoint: 'POST /api/v1/scans' });
+    this.#scanKeys.set(scan.report_id, key);
     return { created: r.status === 201 };
+  }
+
+  /** Re-sends the start of a scan every 30 minutes so it does not expire. Returns the function that stops it. */
+  keepAlive(scan, ms = KEEPALIVE_MS) {
+    const timer = setInterval(() => { this.createScan(scan).catch(() => {}); }, ms);
+    timer.unref();
+    return () => clearInterval(timer);
   }
 
   /**
@@ -108,7 +138,7 @@ export class MinervaClient {
    * @returns {Promise<{url:string, method:string, headers:Record<string,string>, expires_in:number}>}
    */
   async uploadUrl(reportId, { size, sha256 }) {
-    const r = await retrying(() => this.#json('POST', `/api/v1/reports/${encodeURIComponent(reportId)}/upload-url`, { size, sha256 }), { baseMs: this.retryBaseMs });
+    const r = await this.#scanPost(reportId, 'upload-url', { size, sha256 });
     const j = r.json;
     if (!j || typeof j.url !== 'string' || !j.url) throw new MinervaError('POST upload-url: the console answered without a url', { status: r.status, body: j, endpoint: 'POST upload-url' });
     return { url: j.url, method: j.method || 'PUT', headers: j.headers && typeof j.headers === 'object' ? j.headers : {}, expires_in: j.expires_in };
@@ -124,11 +154,17 @@ export class MinervaClient {
     return typeof r.json?.latest?.url === 'string' && r.json.latest.url ? r.json.latest.url : null;
   }
 
-  /** Downloads a zip from a presigned GET url into memory (no API key goes to the bucket). */
-  async getZip(url, { timeoutMs = API_TIMEOUT_MS } = {}) {
+  // What a zip transfer of a scan sends to prove itself: its `UBEL-KEY` when the storage type is not `cloud`, else nothing.
+  #storageAuth(reportId) {
+    const key = this.#scanKeys.get(reportId);
+    return key && storageType(key) !== 'cloud' ? { 'UBEL-KEY': key } : {};
+  }
+
+  /** Downloads a zip from a GET url into memory (the API key is never sent; see #storageAuth for the scan's key). */
+  async getZip(url, { timeoutMs = API_TIMEOUT_MS, reportId } = {}) {
     let res;
     try {
-      res = await this.fetch(url, { method: 'GET', headers: { 'User-Agent': userAgent() }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+      res = await this.fetch(url, { method: 'GET', headers: { ...this.#storageAuth(reportId), 'User-Agent': userAgent() }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
     } catch (e) { throw new MinervaError(`GET <bucket>: ${e?.cause?.code || e?.message || e}`, { endpoint: 'GET <bucket>', cause: e }); }
     if (!res.ok) throw new MinervaError(`GET <bucket>: HTTP ${res.status}`, { status: res.status, endpoint: 'GET <bucket>' });
     const buf = Buffer.from(await res.arrayBuffer());
@@ -136,32 +172,39 @@ export class MinervaClient {
     return buf;
   }
 
-  /** A presigned PUT that replaces the latest zip of the report's machine (400 not a machine's key · 409 the report is not completed). Same shape as uploadUrl(). */
+  /** A presigned PUT that replaces the latest zip of the report's machine (call before complete()). Same shape as uploadUrl(). */
   async latestUploadUrl(reportId, { report_type, size, sha256 }) {
-    const r = await retrying(() => this.#json('POST', `/api/v1/reports/${encodeURIComponent(reportId)}/latest-upload-url`, { report_type, size, sha256 }), { baseMs: this.retryBaseMs });
+    const r = await this.#scanPost(reportId, 'latest-upload-url', { report_type, size, sha256 });
     const j = r.json;
     if (!j || typeof j.url !== 'string' || !j.url) throw new MinervaError('POST latest-upload-url: the console answered without a url', { status: r.status, body: j, endpoint: 'POST latest-upload-url' });
     return { url: j.url, method: j.method || 'PUT', headers: j.headers && typeof j.headers === 'object' ? j.headers : {}, expires_in: j.expires_in };
   }
 
-  /** PUTs the zip (a Buffer, kept in memory) to the presigned URL with exactly the headers the console returned. */
-  putZip(upload, zip) {
+  /**
+   * PUTs the zip (a Buffer, kept in memory) to the upload URL with the headers the console returned. When the scan's storage type is
+   * not `cloud`, the scan's `UBEL-KEY` goes too. The API key is never sent.
+   */
+  putZip(upload, zip, reportId) {
     return retrying(async () => {
-      // the presigned URL is the credential for the bucket: no API key goes there
-      await request(upload.url, { method: upload.method || 'PUT', headers: { ...upload.headers, 'User-Agent': userAgent() }, body: zip, timeoutMs: PUT_TIMEOUT_MS, endpoint: 'PUT <bucket>', fetchImpl: this.fetch });
+      await request(upload.url, { method: upload.method || 'PUT', headers: { ...upload.headers, ...this.#storageAuth(reportId), 'User-Agent': userAgent() }, body: zip, timeoutMs: PUT_TIMEOUT_MS, endpoint: 'PUT <bucket>', fetchImpl: this.fetch });
     }, { baseMs: this.retryBaseMs });
   }
 
   /**
-   * Closes the report with the verdict. 200 also for a repeat; 400 invalid body; 409 the zip is not in the bucket, has another size than
-   * `size`, or the report failed / was completed meanwhile; 502 the bucket could not be reached (retried).
+   * Closes the report with the verdict. 400 invalid body; 409 the zip is not in the bucket, has another size than `size`, or the report
+   * failed; 502 the bucket could not be reached (retried). A 409 for an already completed report resolves as success.
    * @param {string} reportId
    * @param {{size:number, status:'PASSED'|'BLOCKED', type:string, partial:boolean, block_reasons:string[], kev:number, stats:object}} body
    * @returns {Promise<{report_id:string, status:string}>}
    */
   async complete(reportId, body) {
-    const r = await retrying(() => this.#json('POST', `/api/v1/reports/${encodeURIComponent(reportId)}/complete`, body), { baseMs: this.retryBaseMs });
-    return r.json;
+    try {
+      return (await this.#scanPost(reportId, 'complete', body)).json;
+    } catch (e) {
+      // a repeat whose first answer was lost: the report is already completed
+      if (e.status === 409 && ['PASSED', 'BLOCKED'].includes(e.body?.status)) return { report_id: reportId, status: e.body.status };
+      throw e;
+    }
   }
 
   /** @returns {Promise<{report_id:string, asset_id:string, machine_id:string|null, status:string, violate_policy:boolean, partial:boolean, block_reasons:string[], error:string|null, stats:object}>} */

@@ -32,6 +32,7 @@ import { discover } from './lib/discover.js';
 import { splitFrontmatter, field, toolList } from './lib/frontmatter.js';
 import { checkManifest, checkPermissions, checkInstructions, checkHidden, shadowing } from './lib/checks.js';
 import { scanSkillFolder, integrityOf, hashFile } from './lib/files.js';
+import { startScan } from '../integrations/minerva/session.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
@@ -266,6 +267,7 @@ export async function runCli() {
   const args = parseArgs(process.argv.slice(2));
   const workingDir = args.workingDir ? path.resolve(args.workingDir) : process.cwd();
   provisionAssetAt(workingDir);
+  await startScan(MODE.tag, workingDir);
   const log = args.quiet || !args.verbose ? () => {} : m => console.log(m);
   let scan;
   try { scan = await scanSkills(args, { log }); }
