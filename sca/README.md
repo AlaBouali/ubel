@@ -1795,7 +1795,7 @@ A Docker image scan is never `os_sca` — it uses `docker_sca` / `docker_firewal
 
 - `<editor>` is the editor that was scanned: `vscode`, `cursor` or `vscodium`.
 - Files and zips use the tag (`latest.cursor_sca.json`, `<timestamp>.cursor_sca.zip`); zips file under the `sca` history folder.
-- Each editor has its own asset id, because each has its own extensions folder (`~/.vscode`, `~/.cursor`, `~/.vscode-oss`); the asset is named `<editor>_extensions`.
+- A new editor scan uses the [machine id](#machine-id-ubel_machinejson) as its asset id; the tag tells the editors apart. An extensions folder that already has a `ubel_asset.json` keeps it.
 - They get JSON, HTML, SBOM and SARIF, like `sca`.
 
 
@@ -1863,17 +1863,29 @@ Every `.ubel/` folder a UBEL CLI runs in holds a small `ubel_asset.json`:
 }
 ```
 
-An **asset id is a random UUID v4 without hyphens** — 32 hex characters (case-insensitive; stored lowercase), the equivalent of Python's `uuid.uuid4().hex`. The hyphenated forms written by older versions (`<uuid>` and `<uuid>-<uuid>`) are still read, so existing files keep their id.
+An **asset id is 32 hex characters**: a UUID without hyphens (case-insensitive; stored lowercase). Ids assigned earlier, including the hyphenated `<uuid>` and `<uuid>-<uuid>` forms, are kept; nothing is migrated.
 
-- **Created on first use.** The first scan in a folder generates a random 32-hex id and a readable name; every later scan reads them back. The **id never changes**. Delete the file to start a fresh identity. It sits inside `.ubel/`, which UBEL already adds to `.gitignore` / `.dockerignore`, so it stays local by default. An existing file whose `asset_id` is not a valid `<uuid>` is replaced with a fresh one.
-- **`asset_name` is for people.** It is the repository name from `git remote get-url origin` when the folder is a git checkout (only the last path segment is used, so credentials in a remote URL are never stored), otherwise the folder's name (an editor's extensions folder is named `<editor>_extensions`). Edit it freely — UBEL never overwrites a name that is already there, and adds one to a file that has an id but no name.
+A **new asset** gets its id as follows, unless `--asset-id` is given:
+
+| Scan | Asset name | Asset id |
+|---|---|---|
+| `ubel-platform`, `ubel-runtime`, host OS scans, editor extensions, `ubel-vm` without `--root`, `ubel-apt` / `-dnf` / `-yum` | the machine | the machine id |
+| EASM (`ubel-url`, `-domain`, `-host`, `-easm`), `ubel-mcp-server` with a URL | root domain or IP (several are sorted and comma-joined) | UUID v5 of the name |
+| `ubel-mobile` | app id (the file name if the package has none) | UUID v5 of the name |
+| `ubel-binary` | the binary's file name | UUID v5 of the name |
+| Everything else: code, package, repo, skill, MCP client, MCP server without a URL, agent, CI/CD, Docker, cloud, k8s, AD, EID, `ubel-vm --root` | `<git origin url>#<branch>`, else the folder's name | UUID v5 of the name |
+
+On a detached HEAD the branch comes from GitLab CI (`CI_COMMIT_BRANCH`, `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`, `CI_COMMIT_REF_NAME`) or GitHub Actions (`GITHUB_HEAD_REF`, `GITHUB_REF_NAME`); tag builds have no branch. The console receives at most 80 characters of a name: the end of it.
+
+- **Created on first use.** The first scan in a folder writes the id and name. A name-based asset follows its folder (another branch is another asset); any other id never changes. The file sits inside `.ubel/`, which UBEL already adds to `.gitignore` / `.dockerignore`. An existing file whose `asset_id` is not a valid id is replaced.
+- **`asset_name`** is what the id is derived from. Credentials in a remote URL are never stored. A name you edit by hand is never overwritten, and that asset then keeps its id.
 - **Files the history.** Zips go under `$HOME/.ubel/history/<asset_id>/`, so each asset's zips stay together instead of mixing in one flat folder.
 - **Written into every report.** The JSON report carries `asset_id`, `asset_name`, `asset_type` and the scanning machine's [`machine_id`](#machine-id-ubel_machinejson) — and a per-report [`report_id`](#report-id-report_id) — (in `metadata.scan_info`, the same place for every scanner), and the HTML report shows them as *Asset*, *Asset ID* and *Asset type* next to the other scan details. The id is therefore in the zip's path *and* in the report inside it. Unlike the id and name, the type is **not stored in `ubel_asset.json`** — it is worked out from the scan that ran (see [Asset types](#asset-types-asset_type)).
 - **`asset_type` says what kind of thing was scanned** — one of `codebase`, `cloud`, `vm`, `k8s`, `ad`, `eid`, `easm`, `mobile`, `machine`, `agent`, `editor` or `docker`. It is defined once, in [Asset types](#asset-types-asset_type) below.
 - **Also in the SBOM and SARIF.** The CycloneDX SBOM (`*.cdx.json`) has `asset_id`, `asset_name` and `asset_type` among its `metadata.properties`. In SARIF (`*.sarif.json`) they are in the `properties` of every run — the main run, plus the secrets and license runs when present; `ubel-sast` / `ubel-mal` write them to their one run.
 - **Every CLI creates it if it doesn't exist, when it starts** — before any network call, install or LLM request, and for every mode, including ones that never write a report (`init`, `threshold`, `block-unknown`, `install-hook`, …) and `asset-id` itself. A new id is announced with one line on **stderr** (`[+] New asset id created: …`), so JSON on stdout stays clean; nothing is printed when it already existed. `--help` and `version` create nothing, and neither does a run with `--asset-id` (see below). `ubel-<cli> init` does the same explicitly and prints the id on stdout.
-- **Every scanner writes one**, in the `.ubel/` it reports into: SCA health and firewall scans, `ubel-license`, `ubel-secrets`, `ubel-sast`, `ubel-mal`, `ubel-cloud`, and the EASM scanners (`ubel-url`, `ubel-domain`, `ubel-host`, `ubel-easm`) — the non-code scans included. `ubel-docker` keeps its id in the `.ubel/` of the directory you run it from (the extracted image is thrown away); an image's own `ubel_asset.json`, if it has one, is never copied over it. For cloud and EASM the id identifies the folder you ran from, not the account or target scanned — the report's own `accounts` / `targets` say that.
-- **OS packages are the exception.** `ubel-apt`, `ubel-dnf` and `ubel-yum` have no asset folder, so they use `$HOME/.ubel/ubel_machine.json` instead — the id of *that machine*, shared by every OS scan on it, and used as the `os/<asset_id>/` folder the same way. See [Machine id](#machine-id-ubel_machinejson). (A host-platform scan of `$HOME`, such as the VS Code extension's *Scan Host Platform*, is a normal folder asset with its own `ubel_asset.json`.)
+- **Folder file.** `ubel-docker` keeps it in the `.ubel/` of the directory you run it from (an image's own `ubel_asset.json` is never copied over it). Scans named after a target (EASM, mobile, binary, MCP server URL) do not use a name-based folder file; a folder that already had an earlier id keeps it.
+- **Machine assets** use `$HOME/.ubel/ubel_machine.json` instead of a folder file. See [Machine id](#machine-id-ubel_machinejson).
 - If the file can't be written (read-only folder), the scan still runs, a warning is printed, the report's `asset_id` / `asset_name` are `null`, and that zip is written straight into `history/` without an asset folder.
 
 Zips written by earlier versions sit in `history/<mode>/<asset_id>/` (or directly in `history/<mode>/`) and are left where they are. A `ubel_project.json` left by an earlier version is no longer read: the next scan creates a `ubel_asset.json` with a new id.
@@ -1888,7 +1900,7 @@ Every report also says **which machine produced it**. `$HOME/.ubel/ubel_machine.
 
 - **Id only — no name.** A random UUID v4 without hyphens (32 hex characters), never changed unless you run `set-machine-id`.
 - **Written into every report, of every scanner** (SCA, SAST/malware, cloud, EASM, licenses, secrets, docker): `machine_id` in the JSON (`metadata.scan_info`), a `machine_id` property in the SBOM `metadata.properties` and the SARIF run `properties`, and *Machine ID* in the HTML scan-info panel. File names never contain it.
-- **Not the asset id.** The asset id says *what* was scanned, the machine id *where* the scan ran. Only `ubel-apt` / `ubel-dnf` / `ubel-yum` use the machine id as their asset id as well.
+- **Also the asset id of machine scans** (platform, runtime, OS, editor, live `ubel-vm`). For every other scan the asset id says *what* was scanned and the machine id *where* the scan ran.
 - **Commands (every CLI):** `get-machine-id [--json]` prints it (creating it if missing); `set-machine-id <id>` links the machine to an existing id (e.g. a reinstalled machine); `asset-id --machine` / `set-asset-id --machine` do the same.
 - **Upgrading:** earlier versions kept the machine tag in `$HOME/.ubel/ubel_asset.json`. If there is no `ubel_machine.json` yet, its id is copied over once, so existing OS zips (`history/os/<id>/` from earlier versions) stay with the same machine.
 - If the file can't be written, the scan still runs and the reports' `machine_id` is `null`.

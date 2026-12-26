@@ -227,6 +227,11 @@ export function showAssetIdCli(args, ctx = {}) {
   const isMachine = !!target.spec;
   let asset = readAsset(target.ubelDir, target.spec);
   const created = !asset;
+  // A name-based asset follows its folder (another branch is another asset): print the current one.
+  if (asset && !isMachine) {
+    ensureAsset(target.ubelDir);
+    asset = readAsset(target.ubelDir) || asset;
+  }
   if (created) {
     // Create-if-missing, like every UBEL CLI does when it starts. A folder that doesn't exist was
     // already rejected by resolveUbelDir, so this never invents a folder.

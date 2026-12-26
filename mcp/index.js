@@ -385,8 +385,8 @@ export async function runCli(mode) {
   const M = MODES[mode];
   const args = parseArgs(process.argv.slice(2), mode);
   const workingDir = args.workingDir ? path.resolve(args.workingDir) : process.cwd();
-  provisionAssetAt(workingDir);
   const subject = mode === 'server' && args.urls.length ? targetsSubject(args.urls) : null;
+  if (!subject) provisionAssetAt(workingDir);   // a url scan is named after its target, not this folder
   await startScan(M.tag, workingDir, { subject });
   const log = args.quiet ? () => {} : m => console.log(m);
   let scan;

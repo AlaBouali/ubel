@@ -23,17 +23,16 @@ export function endScan(reportId) {
  * Starts the console's scan for the report of `tag` that is about to be produced. Never throws: a console problem is a warning.
  * @param {string} tag          report tag, sent as the scan_type
  * @param {string} [workingDir] the scanned directory (default: cwd), when `asset` is not given
- * @param {{asset?:object, subject?:string, machineIfNew?:boolean, machineAsset?:boolean, creds?:object}} [o]  asset: as assetFor() returns it (else
- *        subject / machineIfNew are passed to it); machineAsset: the report is filed under the machine
+ * @param {{asset?:object, subject?:string, machineIfNew?:boolean, creds?:object}} [o]  asset: as assetFor() returns it (else
+ *        subject / machineIfNew are passed to it)
  */
-export async function startScan(tag, workingDir, { asset, subject, machineIfNew, machineAsset = false, creds = loadCredentials() } = {}) {
+export async function startScan(tag, workingDir, { asset, subject, machineIfNew, creds = loadCredentials() } = {}) {
   if (!creds) return;
   try {
     const a = asset || assetFor(tag, path.join(path.resolve(workingDir || process.cwd()), '.ubel'), undefined, { subject, machineIfNew });
-    // runtime and developer_platform reports are filed under the machine (canonical/common.js buildMetadata)
-    const asset_id = machineAsset || tag === 'runtime' ? a.machine_id : a.asset_id;
+    const { asset_id } = a;
     if (!/^[0-9a-f]{32}$/.test(String(asset_id))) return;
-    const report_id = openReportId(tag, a.asset_id);
+    const report_id = openReportId(tag, asset_id);
     if (sessions.has(report_id)) return;
     const client = new MinervaClient(creds);
     const scan = {

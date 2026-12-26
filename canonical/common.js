@@ -330,7 +330,7 @@ export function buildMetadata({ payload, opts = {}, scan, os_meta = null, git = 
   const osm = getOSMetadata();   // returns the metadata object itself (it is not a factory)
   const machine_name = `${osm.os_name ?? 'unknown'}: ${osm.os_version ?? 'unknown'}`
   if (scan.scan_type === 'runtime' || scan.scan_scope === 'developer_platform') {
-    scan.asset_id=scan.machine_id;
+    scan.asset_id||=scan.machine_id;   // the scan's own id is the machine id, or the one given with --asset-id
     scan.asset_name=machine_name;
   }
   const pkg = readPkg();
@@ -356,7 +356,8 @@ export function buildMetadata({ payload, opts = {}, scan, os_meta = null, git = 
       vulnerability_scan: scan.vulnerability_scan ?? null,
       report_id: scan.report_id ?? null,
       asset_id: scan.asset_id ?? null,
-      asset_name: getAssetName(first(g.url, g.remote_url, g.remote, g.origin), cwd) ?? scan.asset_name ?? null,
+      // the scan's own name first: a name-based asset_id is the hash of it
+      asset_name: scan.asset_name ?? getAssetName(first(g.url, g.remote_url, g.remote, g.origin), cwd) ?? null,
       asset_type: scan.asset_type ?? null,
       machine_id: scan.machine_id ?? null,
       machine_name: machine_name ?? null,

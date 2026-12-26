@@ -288,7 +288,7 @@ import { printBanner }           from "./info.js";
 import { loadEnvironment }       from "./utils.js";
 import { DockerImageScanner }    from "./docker_runner.js";
 import { ensureUbelIgnoreEntries } from "./ignore_files.js";
-import { provisionAsset, announceNewAsset, ASSET_FILE_NAME, getRuntimeAssetId, setRuntimeAssetId } from "./report_naming.js";
+import { provisionAsset, announceNewAsset, ASSET_FILE_NAME, getRuntimeAssetId, setRuntimeAssetId, isMachineScaScan } from "./report_naming.js";
 import { loadUbelSbom } from "./resbom.js";
 import { installHook as installScaHook, uninstallHook as uninstallScaHook } from "./sca_hook.js";
 
@@ -794,7 +794,8 @@ async function main(programmaticOptions) {
     // Create the asset id if it doesn't exist (a no-op with --asset-id). Only when reports are
     // saved — a pure in-memory scan leaves the tree untouched, like ensureUbelIgnoreFiles above.
     // docker passes asset_ubel_dir (its projectRoot is a throwaway rootfs).
-    if (save_reports) eng.provisionAsset(rest.asset_ubel_dir ?? null);
+    // Machine scans (platform, editor, OS) create no folder asset: theirs is the machine id.
+    if (save_reports && !isMachineScaScan({ checkMode: mode, scanOs: scan_os, scanScope: scan_scope })) eng.provisionAsset(rest.asset_ubel_dir ?? null);
     // Apply policy overrides if provided
     if (severity_threshold !== undefined) {
       const VALID_SEVERITIES = new Set(["low", "medium", "high", "critical", "none"]);

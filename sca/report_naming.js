@@ -366,6 +366,16 @@ export function assetIdFromName(name) {
   return h.toString("hex");
 }
 
+// The branch of a detached CI checkout, as GitLab CI or GitHub Actions names it. A tag build has no branch.
+function ciBranch(env = process.env) {
+  return env.CI_COMMIT_BRANCH
+    || env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME
+    || (!env.CI_COMMIT_TAG && env.CI_COMMIT_REF_NAME)
+    || env.GITHUB_HEAD_REF                                        // pull requests
+    || (env.GITHUB_REF_TYPE !== "tag" && env.GITHUB_REF_NAME)     // pushes
+    || null;
+}
+
 function readGitBranch(dir) {
   for (let d = path.resolve(dir), guard = 0; guard < 64; guard++) {
     const dotGit = path.join(d, ".git");
@@ -373,8 +383,7 @@ function readGitBranch(dir) {
       let gitDir = dotGit;
       if (fs.statSync(dotGit).isFile()) gitDir = path.resolve(d, fs.readFileSync(dotGit, "utf-8").match(/^gitdir:\s*(.+)$/m)[1].trim());
       const head = fs.readFileSync(path.join(gitDir, "HEAD"), "utf-8").match(/^ref:\s*refs\/heads\/(.+?)\s*$/m);
-      // detached HEAD (CI checkouts): the branch the CI names
-      return head ? head[1] : (process.env.CI_COMMIT_REF_NAME || process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || null);
+      return head ? head[1] : ciBranch();
     } catch { /* no usable .git here */ }
     const parent = path.dirname(d);
     if (parent === d) break;
@@ -400,6 +409,8 @@ export function folderAssetName(dir) {
   return path.basename(full) || os.hostname();
 }
 
+const SECOND_LEVEL = new Set(["co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "gob", "gouv", "mil", "nat"]);
+
 // The root domain (or the IP / CIDR) of one EASM target: a domain, url, host or host:port.
 function rootTarget(target) {
   let h = String(target).trim().toLowerCase();
@@ -408,8 +419,8 @@ function rootTarget(target) {
   h = h.replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (isIP(h)) return h;
   const parts = h.split(".");
-  // two-level suffixes such as co.uk or com.tn
-  const n = parts.length > 2 && parts.at(-1).length === 2 && ["co", "com", "net", "org", "gov", "edu", "ac"].includes(parts.at(-2)) ? 3 : 2;
+  // two-level suffixes such as co.uk, com.tn or or.jp
+  const n = parts.length > 2 && parts.at(-1).length === 2 && SECOND_LEVEL.has(parts.at(-2)) ? 3 : 2;
   return parts.slice(-n).join(".");
 }
 
@@ -535,8 +546,9 @@ export function ensureAsset(ubelDir, spec = ASSET_SPEC) {
     // ($HOME/.ubel/ubel_asset.json, used by earlier versions): carry its id over, so the
     // OS scan history filed under os/<id>/ stays with the same machine.
     if (spec === MACHINE_SPEC) {
+      // A name-based file there is just a scan of $HOME, not a machine tag: two machines would share its id.
       const legacy = readAssetFile(path.join(ubelDir, ASSET_FILE_NAME));
-      if (legacy) {
+      if (legacy && !isDerivedAsset(legacy)) {
         fresh.asset_id = legacy.asset_id;
         if (legacy.created_at) fresh.created_at = legacy.created_at;
       }
@@ -815,6 +827,19 @@ export const ASSET_TYPES = Object.freeze(["codebase", "cloud", "easm", "machine"
 // scan_scope values that are about a machine rather than a repository.
 const MACHINE_SCOPES = new Set(["developer_platform", "cli_tool", "linux_machine"]);
 
+// scan_os on these scopes adds the OS packages to a scan of something else: a project, or an image.
+const NOT_OS_SCOPES = new Set(["container-image", "agent", "cicd"]);
+
+/** True for a health scan of this machine's OS packages: a new asset is then the machine. */
+export function isOsScan({ checkMode, scanOs, scanScope }) {
+  return checkMode === "health" && !!scanOs && !NOT_OS_SCOPES.has(scanScope);
+}
+
+/** True for the SCA scans whose new asset is the machine: platform, editor extensions, OS packages. */
+export function isMachineScaScan(scan) {
+  return scan.scanScope === "developer_platform" || scan.scanScope === "editor_extension" || isOsScan(scan);
+}
+
 /**
  * Asset type of a scan — one of ASSET_TYPES:
  *
@@ -899,10 +924,11 @@ export function machineFor() {
  */
 export function assetFor(mode, ubelDir, scanScope, { machineTag = false, machineIfNew = false, subject = null } = {}) {
   const asset_type = assetTypeFor(mode, scanScope);
-  // machineIfNew (OS scans, ubel-vm without --root) and subject (EASM target, app id, binary name) apply to new assets
-  // only: a folder with an asset from before keeps it.
-  const old = (machineIfNew || !!subject) && hasOldAsset(ubelDir);
-  const isMachine  = mode === "os" || machineTag || mode === "runtime" || scanScope === "developer_platform" || (machineIfNew && !old);
+  // machineIfNew (OS scans, ubel-vm without --root), editor-extension scans and subject (EASM target, app id, binary
+  // name) apply to new assets only: a folder with an asset from before keeps it.
+  const newIsMachine = machineIfNew || scanScope === "editor_extension";
+  const old = (newIsMachine || !!subject) && hasOldAsset(ubelDir);
+  const isMachine  = mode === "os" || machineTag || mode === "runtime" || scanScope === "developer_platform" || (newIsMachine && !old);
   const spec = isMachine ? MACHINE_SPEC : ASSET_SPEC;
   const dir  = isMachine ? machineUbelDir() : ubelDir;
   const machine = machineFor();

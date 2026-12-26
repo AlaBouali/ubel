@@ -15,7 +15,7 @@ import {filterFalsePositiveInfections} from "./filter_false_positive_infections.
 import { CycloneDXBuilder } from "./sbom_builder.js";
 import { SarifBuilder } from "./sarif_builder.js"
 import { redactionEnabled, redactPaths } from "./redact.js";
-import { reportTimestamp, reportFileName, scaReportTag, scaHistoryMode, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId, provisionAsset, announceNewAsset, scaWritesSbom, scaWritesSarif } from "./report_naming.js";
+import { reportTimestamp, reportFileName, scaReportTag, scaHistoryMode, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, isOsScan, generateReportId, provisionAsset, announceNewAsset, scaWritesSbom, scaWritesSarif } from "./report_naming.js";
 import { scanSecrets } from "./secrets.js";
 import { enrichReport as enrichReachability } from "./reachability_analyzer.js"
 import { findClosestFixVersions, _vr_purlToEcosystem, _vr_parseSemver, _vr_semverGt } from "./version_recommender.js"
@@ -2538,7 +2538,7 @@ export class UbelEngineInstance {
     const identifyReport = () => {
       const ubelRoot    = path.dirname(path.dirname(this.reportsLocation));
       const historyMode = scaHistoryMode({ checkMode: this.checkMode, systemType: this.systemType, scanScope: options.scan_scope });
-      const osScan      = this.checkMode === "health" && !!(options.scan_os ?? options.os_scan) && options.scan_scope !== "container-image";
+      const osScan      = isOsScan({ checkMode: this.checkMode, scanOs: options.scan_os ?? options.os_scan, scanScope: options.scan_scope });
       const asset       = assetFor(historyMode, options.asset_ubel_dir || ubelRoot, options.scan_scope, { machineTag: this.systemType === "linux", machineIfNew: osScan });
       // resbom: the report stays the source SBOM's asset's (name, type, machine) unless the caller chose another asset id.
       if (resbom?.asset) Object.assign(asset, resbom.asset);
@@ -2552,7 +2552,7 @@ export class UbelEngineInstance {
     const startConsoleScan = async () => {
       if (is_script && !save_reports) return;   // no report is written
       const { asset, reportTag } = identifyReport();
-      await startScan(reportTag, null, { asset, machineAsset: options.scan_scope === "developer_platform" });
+      await startScan(reportTag, null, { asset });
     };
     if (!linuxFirewall) await startConsoleScan();
 
