@@ -41,17 +41,18 @@ export function latestZipFromEntries(entries) {
 }
 
 /**
- * The body of POST /complete. `stats` is the canonical report's own `stats` attribute, sent exactly as it is; `kev` is its
+ * The body of POST /complete. `type` is the scan type the scan was started with (the report tag: sca, os_sca, secrets, npm_firewall, …),
+ * which the console keeps as the report's type. `stats` is the canonical report's own `stats` attribute, sent exactly as it is; `kev` is its
  * `stats.findings.by_kev.kev`. The console takes the numbers as sent and never opens the zip.
  */
-export function buildCompletePayload(canon, size) {
+export function buildCompletePayload(canon, size, tag) {
   const si = canon.metadata?.scan_info || {};
   const stats = isObj(canon.stats) ? canon.stats : {};
   const blocked = si.is_blocked === true;
   return {
     size,
     status: blocked ? 'BLOCKED' : 'PASSED',
-    type: String(si.scan_family ?? si.scan_type ?? 'unknown'),
+    type: String(tag ?? si.scan_family ?? si.scan_type ?? 'unknown'),
     partial: si.status === 'partial',
     block_reasons: blocked ? blockReasons(canon, Number(stats.findings?.violating_policy) || 0) : [],
     kev: Number(stats.findings?.by_kev?.kev) || 0,
@@ -92,8 +93,8 @@ export async function pushReport({ zip, canon, entries, creds, client }) {
     const env = canon.metadata?.environment || {};
 
     step = 'scans';
-    const payload = buildCompletePayload(canon, zip.length);
     const latest = latestZipFromEntries(entries);
+    const payload = buildCompletePayload(canon, zip.length, session?.scan.scan_type ?? latest?.tag);
     const scan = session?.scan ?? {
       asset_id: si.asset_id, asset_name: si.asset_name || si.asset_id, report_id: si.report_id, scan_type: latest?.tag ?? payload.type,
       ...(si.machine_id ? { machine_id: si.machine_id } : {}),

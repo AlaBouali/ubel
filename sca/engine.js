@@ -3425,8 +3425,10 @@ export class UbelEngineInstance {
       // from, nothing is installed or reverted here.
       if (resbom) return finalJson;
 
-      if (this.checkMode === "health" && !is_script) {
-        if (no_exit) return finalJson;
+      // A health scan never installs anything. A programmatic caller (ubel-agent, ubel-platform, the VS Code extension, the
+      // SCA_scan API) gets the report back; only the CLI owns the process exit.
+      if (this.checkMode === "health") {
+        if (no_exit || is_script) return finalJson;
         process.exit(0);
       }
 

@@ -9,7 +9,7 @@
 //   GET  <presigned url>                        getZip()        that zip, kept in memory: the baseline of the diffs
 //   POST /api/v1/reports/{id}/latest-upload-url latestUploadUrl() presigned PUT that replaces the machine's latest zip
 //   GET  /api/v1/reports/{id}                   getReport()
-//   POST /api/v1/refresh_watchlist              refreshWatchlist() a new UBEL-KEY to sync an asset's watchlist outside a scan (`ubel-console sync`)
+//   POST /api/v1/refresh_watchlist              refreshWatchlist() a UBEL-KEY to sync an asset's watchlist outside a scan (`ubel-console sync`)
 //   POST /api/v1/machines/join/{token}          joinMachine()   no API key: the invitation link is the credential; sends the OS username, gets the org id, name and slug
 //   POST <watchlist>/v1/watchlist               updateWatchlist() the packages, to the domain named in the UBEL-KEY, with that key only
 //
@@ -223,19 +223,25 @@ export class MinervaClient {
   }
 
   /**
-   * Asks for a new `UBEL-KEY` to sync the watchlist of an asset outside a scan, with `UBEL-API-KEY`. For the machine itself, `asset_id` is
-   * the `machine_id`. The key is kept under the returned `id`: pass it to updateWatchlist().
-   * @param {{asset_id:string, machine_id:string}} ids
-   * @returns {Promise<{id:string, claims:object}>} claims: what the key says (scan_type, report_id, assigned_watchlist_domain, …)
+   * Asks for a `UBEL-KEY` to sync the watchlist of an asset outside a scan, with `UBEL-API-KEY`. The `report_id` is made by the scanner and
+   * `scan_type` is the SCA tag of what is sent (`sca`; `os_sca` for a machine's host scan); the console puts both in the key, with the
+   * organization's watchlist domain. For the machine itself, `asset_id` is the `machine_id`. `asset_name` lets the console register an asset
+   * it doesn't have yet. The key is kept under the report_id: pass that to updateWatchlist(). A key for another report or scan type is refused.
+   * @param {{asset_id:string, asset_name?:string, machine_id:string, report_id:string, scan_type:string}} req
+   * @returns {Promise<{id:string, claims:object}>} claims: what the key says (scan_type, scan_id, assigned_watchlist_domain, …)
    */
-  async refreshWatchlist({ asset_id, machine_id }) {
+  async refreshWatchlist({ asset_id, asset_name, machine_id, report_id, scan_type }) {
     const endpoint = 'POST /api/v1/refresh_watchlist';
-    const r = await retrying((left) => this.#json('POST', '/api/v1/refresh_watchlist', { asset_id, machine_id }, Math.min(API_TIMEOUT_MS, left)), { baseMs: this.retryBaseMs, limitMs: API_LIMIT_MS });
-    const key = r.json?.ubel_key || r.json?.token;
+    // the console takes at most 80 characters of name: keep the end, as createScan() does
+    const name = asset_name?.length > 80 ? `…${asset_name.slice(-79)}` : asset_name;
+    const payload = { asset_id, machine_id, report_id, scan_type, ...(name ? { asset_name: name } : {}) };
+    const r = await retrying((left) => this.#json('POST', '/api/v1/refresh_watchlist', payload, Math.min(API_TIMEOUT_MS, left)), { baseMs: this.retryBaseMs, limitMs: API_LIMIT_MS });
+    const key = r.json?.ubel_key;
     if (typeof key !== 'string' || !key) throw new MinervaError(`${endpoint}: the console answered without a ubel_key`, { status: r.status, body: r.json, endpoint });
-    const id = `refresh:${asset_id}`;
-    this.#scanKeys.set(id, key);
-    return { id, claims: claims(key) };
+    const said = claims(key);
+    if (said.scan_id !== report_id || said.scan_type !== scan_type || said.asset_id !== asset_id) throw new MinervaError(`${endpoint}: the console's key is for another report, asset or scan type`, { status: r.status, endpoint });
+    this.#scanKeys.set(report_id, key);
+    return { id: report_id, claims: said };
   }
 
   /**

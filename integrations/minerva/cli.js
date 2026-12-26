@@ -43,11 +43,12 @@ switch: <org_id> is an id shown by "list". While an organization is current, eve
 leave:  deletes the credentials of <org_id> from this machine; reports stop going to that console. If it was the current
         organization, none is current afterwards: use "switch" or "join". The machine's API key is NOT revoked by this: revoke it
         in the console (Settings > Access Tokens) to cut the machine off for good.
-sync:   gets a new watchlist key from the current organization's console and sends packages to the watchlist domain in the key.
+sync:   makes a report id, gets a watchlist key for it from the current organization's console and sends packages to the watchlist
+        domain in the key.
         asset:   for repositories / code bases only. Run it in the repository: its dependencies are collected as "ubel-npm health" does
                  (every ecosystem, no OS packages; no vulnerability lookup, no report) and fill the asset's "sca" list. The asset is
                  the folder's (.ubel/ubel_asset.json), or --asset-id.
-        machine: sends the packages of this machine's latest saved report, of the scan type the key names. No scan is run.
+        machine: sends the packages of this machine's latest saved host scan (os_sca; sca where that is its tag). No scan is run.
 `;
 
 const isLoopback = (host) => /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i.test(host);
@@ -172,11 +173,14 @@ async function sync(args, { out, err, fetchImpl, cwd }) {
   const { machine_id } = machineFor();
   if (!machine_id) { err('ubel-console sync: this machine has no id ($HOME/.ubel/ubel_machine.json cannot be written)'); return 1; }
 
-  let asset_id = machine_id;
+  let asset_id = machine_id, asset_name;
   if (what === 'asset') {
     const ubelDir = path.join(cwd, '.ubel');
     // an existing asset follows its folder as a scan would (another branch is another asset); none is created here
-    asset_id = withId ? rest[1].trim().toLowerCase() : readAsset(ubelDir) && ensureAsset(ubelDir)?.asset_id;
+    // --asset-id names an asset the console already has; the folder's own one is sent with its name, so a new one gets registered
+    const own = withId ? null : readAsset(ubelDir) && ensureAsset(ubelDir);
+    asset_id = withId ? rest[1].trim().toLowerCase() : own?.asset_id;
+    asset_name = own?.asset_name;
     if (!asset_id) { err(`ubel-console sync: ${cwd} has no asset (.ubel/ubel_asset.json). Run it in a scanned repository, or give --asset-id <id>.`); return 1; }
     if (asset_id === machine_id) { err('ubel-console sync: that asset is this machine: use "ubel-console sync machine".'); return 1; }
   }
@@ -184,7 +188,7 @@ async function sync(args, { out, err, fetchImpl, cwd }) {
   let r;
   try {
     const client = new MinervaClient(creds, { fetch: fetchImpl });
-    r = what === 'asset' ? await syncRepoWatchlist(client, { asset_id, machine_id }, cwd) : await syncMachineWatchlist(client, machine_id);
+    r = what === 'asset' ? await syncRepoWatchlist(client, { asset_id, asset_name, machine_id }, cwd) : await syncMachineWatchlist(client, machine_id);
   } catch (e) {
     err(`ubel-console sync: ${e.message}`);
     return 1;
