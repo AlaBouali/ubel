@@ -68,12 +68,14 @@ async function request(url, { method, headers, body, timeoutMs, endpoint, fetchI
 // Network errors, timeouts and the answers that mean "try again": 408, 425, 429, 500, 502, 504, and 503 from the bucket.
 // (503 from the console means "no S3 bucket configured": retrying cannot help, only the bucket's own 503 SlowDown is retried.)
 const transient = (e) => e instanceof MinervaError && (e.status === 0 || [408, 425, 429, 500, 502, 504].includes(e.status) || (e.status === 503 && e.endpoint === 'PUT <bucket>'));
-// every call of a push is retried (all of them are safe to repeat): up to 5 attempts, waiting 1 s, 2 s, 4 s, 8 s (baseMs doubling, capped at 8 s)
-async function retrying(fn, { attempts = 5, baseMs = 1000, retryable = transient } = {}) {
+// every call of a push is retried (all of them are safe to repeat): up to 5 attempts, waiting 1 s, 2 s, 4 s, 8 s (baseMs doubling, capped at 8 s).
+// With `jitter`, each wait is a random time between half of that and all of it, so machines that failed together do not all come back together.
+async function retrying(fn, { attempts = 5, baseMs = 1000, retryable = transient, jitter = false } = {}) {
   for (let i = 1; ; i++) {
     try { return await fn(); } catch (e) {
       if (i >= attempts || !retryable(e)) throw e;
-      await sleep(Math.min(baseMs * 2 ** (i - 1), baseMs * 8));
+      const wait = Math.min(baseMs * 2 ** (i - 1), baseMs * 8);
+      await sleep(jitter ? (wait * (1 + Math.random())) / 2 : wait);
     }
   }
 }
@@ -213,15 +215,17 @@ export class MinervaClient {
 
   /**
    * Sends the packages (one purl or CPE per line) to the watchlist the scan's key names in `assigned_watchlist_domain`, with the header
-   * `UBEL-KEY`. The API key is never sent. An answer that the report was already submitted (a repeat whose first answer was lost) is success.
+   * `UBEL-KEY`. The API key is never sent. Nothing is sent unless the key gives a domain name.
+   * A failure (no answer, or any error status but 401 / 403) is tried again, 3 attempts in all, with jittered waits. An answer that the report
+   * was already submitted (a repeat whose first answer was lost) is success.
    * @param {string} reportId
    * @param {string[]} lines
-   * @returns {Promise<string|null>} the domain it went to; null when the key names none
+   * @returns {Promise<string|null>} the domain it went to; null when the key gives none
    */
   async updateWatchlist(reportId, lines) {
     const key = this.#scanKeys.get(reportId);
     const domain = key && claims(key).assigned_watchlist_domain;
-    if (!domain) return null;
+    if (typeof domain !== 'string' || !domain.trim()) return null;
     const endpoint = 'POST <watchlist>/v1/watchlist';
     if (!isValidDomain(domain)) throw new MinervaError(`${endpoint}: the UBEL-KEY names an invalid domain`, { endpoint });
     const url = `${LOOPBACK_RE.test(domain) ? 'http' : 'https'}://${domain}/v1/watchlist`;
@@ -230,7 +234,7 @@ export class MinervaClient {
       await retrying(() => request(url, {
         method: 'POST', headers: { 'UBEL-KEY': key, 'Content-Type': 'text/plain; charset=utf-8', 'User-Agent': userAgent(), Accept: 'application/json' },
         body: `${lines.join('\n')}\n`, timeoutMs: WATCHLIST_TIMEOUT_MS, endpoint, fetchImpl: this.fetch,
-      }), { attempts: 3, baseMs: this.retryBaseMs, retryable: (e) => transient(e) || (e.status === 409 && !submitted(e)) });
+      }), { attempts: 3, baseMs: this.retryBaseMs, jitter: true, retryable: (e) => e.status !== 401 && e.status !== 403 && !submitted(e) });
     } catch (e) {
       if (!submitted(e)) throw e;
     }
