@@ -10,17 +10,20 @@
 //   POST /api/v1/reports/{id}/latest-upload-url latestUploadUrl() presigned PUT that replaces the machine's latest zip
 //   GET  /api/v1/reports/{id}                   getReport()
 //   POST /api/v1/machines/join/{token}          joinMachine()   no API key: the invitation link is the credential; sends the OS username, gets the org id, name and slug
+//   POST <watchlist>/v1/watchlist               updateWatchlist() the packages, to the domain named in the UBEL-KEY, with that key only
 //
 // Starting a scan sends `UBEL-API-KEY` and returns the scan's `UBEL-KEY`, which the upload-url and complete calls send.
 // Redirects are never followed on a call that carries a key: a 3xx is an error that names the Location.
 import crypto from 'node:crypto';
-import { baseUrl } from './credentials.js';
+import { baseUrl, isValidDomain } from './credentials.js';
 import { readPkg } from '../../canonical/common.js';
 
 export const MAX_ZIP_BYTES = 33554432;   // upload-url accepts 1..32 MiB
 const API_TIMEOUT_MS = 30_000;
 const PUT_TIMEOUT_MS = 300_000;
 const KEEPALIVE_MS = 30 * 60_000;
+const WATCHLIST_TIMEOUT_MS = 60_000;
+const LOOPBACK_RE = /^(localhost|127(\.\d{1,3}){3}|\[::1\])(:\d+)?$/i;   // the only hosts reached over plain http
 
 export class MinervaError extends Error {
   /** @param {string} message @param {{status?:number, body?:any, endpoint?:string, cause?:Error}} [o] */
@@ -66,19 +69,20 @@ async function request(url, { method, headers, body, timeoutMs, endpoint, fetchI
 // (503 from the console means "no S3 bucket configured": retrying cannot help, only the bucket's own 503 SlowDown is retried.)
 const transient = (e) => e instanceof MinervaError && (e.status === 0 || [408, 425, 429, 500, 502, 504].includes(e.status) || (e.status === 503 && e.endpoint === 'PUT <bucket>'));
 // every call of a push is retried (all of them are safe to repeat): up to 5 attempts, waiting 1 s, 2 s, 4 s, 8 s (baseMs doubling, capped at 8 s)
-async function retrying(fn, { attempts = 5, baseMs = 1000 } = {}) {
+async function retrying(fn, { attempts = 5, baseMs = 1000, retryable = transient } = {}) {
   for (let i = 1; ; i++) {
     try { return await fn(); } catch (e) {
-      if (i >= attempts || !transient(e)) throw e;
+      if (i >= attempts || !retryable(e)) throw e;
       await sleep(Math.min(baseMs * 2 ** (i - 1), baseMs * 8));
     }
   }
 }
 
-// The storage_type claim of a UBEL-KEY; 'cloud' when it cannot be read.
-function storageType(key) {
-  try { return JSON.parse(Buffer.from(String(key).split('.')[0], 'base64').toString('utf8')).storage_type || 'cloud'; } catch { return 'cloud'; }
+// The claims of a UBEL-KEY (its first part); {} when they cannot be read.
+function claims(key) {
+  try { return JSON.parse(Buffer.from(String(key).split('.')[0], 'base64').toString('utf8')) || {}; } catch { return {}; }
 }
+const storageType = (key) => claims(key).storage_type || 'cloud';
 
 export class MinervaClient {
   #scanKeys = new Map();   // report_id → UBEL-KEY
@@ -205,6 +209,32 @@ export class MinervaClient {
       if (e.status === 409 && ['PASSED', 'BLOCKED'].includes(e.body?.status)) return { report_id: reportId, status: e.body.status };
       throw e;
     }
+  }
+
+  /**
+   * Sends the packages (one purl or CPE per line) to the watchlist the scan's key names in `assigned_watchlist_domain`, with the header
+   * `UBEL-KEY`. The API key is never sent. An answer that the report was already submitted (a repeat whose first answer was lost) is success.
+   * @param {string} reportId
+   * @param {string[]} lines
+   * @returns {Promise<string|null>} the domain it went to; null when the key names none
+   */
+  async updateWatchlist(reportId, lines) {
+    const key = this.#scanKeys.get(reportId);
+    const domain = key && claims(key).assigned_watchlist_domain;
+    if (!domain) return null;
+    const endpoint = 'POST <watchlist>/v1/watchlist';
+    if (!isValidDomain(domain)) throw new MinervaError(`${endpoint}: the UBEL-KEY names an invalid domain`, { endpoint });
+    const url = `${LOOPBACK_RE.test(domain) ? 'http' : 'https'}://${domain}/v1/watchlist`;
+    const submitted = (e) => e.status === 409 && /already submitted/i.test(e.message);
+    try {
+      await retrying(() => request(url, {
+        method: 'POST', headers: { 'UBEL-KEY': key, 'Content-Type': 'text/plain; charset=utf-8', 'User-Agent': userAgent(), Accept: 'application/json' },
+        body: `${lines.join('\n')}\n`, timeoutMs: WATCHLIST_TIMEOUT_MS, endpoint, fetchImpl: this.fetch,
+      }), { attempts: 3, baseMs: this.retryBaseMs, retryable: (e) => transient(e) || (e.status === 409 && !submitted(e)) });
+    } catch (e) {
+      if (!submitted(e)) throw e;
+    }
+    return domain;
   }
 
   /** @returns {Promise<{report_id:string, asset_id:string, machine_id:string|null, status:string, violate_policy:boolean, partial:boolean, block_reasons:string[], error:string|null, stats:object}>} */
