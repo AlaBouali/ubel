@@ -101,6 +101,20 @@ async function repoLines(dir) {
   return watchlistLines({ inventory: manager.inventoryData.map((c) => ({ component_id: c.id, details: c })) });
 }
 
+// The OS packages of this machine, collected now as a host scan collects them. Only the collection: no vulnerability lookup and no report.
+async function hostLines() {
+  let scanner;
+  if (process.platform === 'win32') {
+    const { WindowsHostScanner } = await import('../../sca/windows_runner.js');
+    scanner = new WindowsHostScanner();
+  } else {
+    const { LinuxHostScanner } = await import('../../sca/linux_runner.js');
+    scanner = new LinuxHostScanner();
+  }
+  await scanner.getInstalled();
+  return watchlistLines({ inventory: scanner.inventoryData.map((c) => ({ component_id: c.id, details: c })) });
+}
+
 // The SCA tags the scanners give a report: a repository's dependency scan, and a host scan of this machine (os_sca on Windows and Linux).
 const repoTag = () => scaReportTag({ checkMode: 'health' });
 const hostTag = () => scaReportTag({ checkMode: 'health', scanOs: true });
@@ -145,16 +159,20 @@ export async function syncRepoWatchlist(client, ids, dir) {
 }
 
 /**
- * `ubel-console sync machine`: sends the packages of the machine's latest host scan (`os_sca`; `sca` where that is the host scan's tag, or
- * when the machine only has an `sca` report), with a new report id and a UBEL-KEY from the console. Throws when there is nothing it can send.
+ * `ubel-console sync machine`: collects the OS packages of this machine now (Windows, Linux) and sends them with a new report id and a
+ * UBEL-KEY from the console; no earlier scan is needed. They replace the list of the tag this machine's scans already fill (the saved
+ * `os_sca` report, else the saved `sca` one as ubel-apt / -dnf / -yum write, else the host scan's tag). Elsewhere (macOS) there is no
+ * OS package collector: the packages of the latest saved report are sent. Throws when there is nothing it can send.
  * @param {import('./client.js').MinervaClient} client
  * @param {string} machine_id  a valid id (it names a folder); as an asset, its asset id is the machine id
  */
 export async function syncMachineWatchlist(client, machine_id) {
   const tags = [...new Set([hostTag(), repoTag()])];
-  const tag = tags.find((t) => fs.existsSync(latestZipPath(machine_id, t)));
-  if (!tag) throw new Error(`no ${tags.join(' or ')} report of asset ${machine_id} on this machine: run a scan first`);
-  return sendWithNewKey(client, { asset_id: machine_id, asset_name: os.hostname(), machine_id }, tag, await reportLines(machine_id, tag));
+  const saved = tags.find((t) => fs.existsSync(latestZipPath(machine_id, t)));
+  const live = process.platform === 'win32' || process.platform === 'linux';
+  if (!live && !saved) throw new Error(`no ${tags.join(' or ')} report of asset ${machine_id} on this machine: run a scan first`);
+  const lines = live ? await hostLines() : await reportLines(machine_id, saved);
+  return sendWithNewKey(client, { asset_id: machine_id, asset_name: os.hostname(), machine_id }, saved ?? hostTag(), lines);
 }
 
 /**

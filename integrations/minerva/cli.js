@@ -9,7 +9,7 @@
 //   ubel-console switch <org_id>   make another joined organization the current one
 //   ubel-console leave <org_id>    leave an organization: its credentials are deleted from this machine (the key is not revoked in the console)
 //   ubel-console sync asset        repositories only: collect this folder's dependencies (as `ubel-npm health` does) and send them to its watchlist
-//   ubel-console sync machine      send the packages of this machine's latest report to its watchlist again (its asset id is the machine id)
+//   ubel-console sync machine      collect this machine's OS packages and send them to its watchlist (its asset id is the machine id)
 //
 // Exit codes: 0 done · 1 the console refused or could not be reached, or the organization is not joined · 2 usage.
 import os from 'node:os';
@@ -30,7 +30,7 @@ Usage:
   ubel-console leave <org_id>    Leave an organization: delete its credentials from this machine
   ubel-console sync asset [--asset-id <id>]
                                  Send the dependencies of this repository to its watchlist
-  ubel-console sync machine      Send the packages of this machine to its watchlist again
+  ubel-console sync machine      Send the OS packages of this machine to its watchlist
   ubel-console --help            This text
 
 join:   <url> is the single-use invitation link shown by the console (Machines > Add a machine),
@@ -48,7 +48,8 @@ sync:   makes a report id, gets a watchlist key for it from the current organiza
         asset:   for repositories / code bases only. Run it in the repository: its dependencies are collected as "ubel-npm health" does
                  (every ecosystem, no OS packages; no vulnerability lookup, no report) and fill the asset's "sca" list. The asset is
                  the folder's (.ubel/ubel_asset.json), or --asset-id.
-        machine: sends the packages of this machine's latest saved host scan (os_sca; sca where that is its tag). No scan is run.
+        machine: collects this machine's OS packages (Windows, Linux; no vulnerability lookup, no report) and sends them. No earlier
+                 scan is needed. On macOS it sends the packages of the latest saved scan.
 `;
 
 const isLoopback = (host) => /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i.test(host);

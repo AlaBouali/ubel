@@ -29,6 +29,6 @@ ubel-console sync machine                  # this machine as an asset (its asset
 UBEL makes a report id and the console issues a key for it (`POST /api/v1/refresh_watchlist`, with the machine's API key, the asset id, the machine id, the report id and the scan type). The key carries the organization's watchlist domain, and the packages go there. Nothing is sent when it names none.
 
 - `sync asset` is for repositories / code bases only, not mobile, binary, MCP or other scans. It collects the dependencies of the current folder as `ubel-npm health` does (every ecosystem, no OS packages, so they must be installed), with no vulnerability lookup and no report, and fills the asset's `sca` list.
-- `sync machine` sends the packages of the machine's latest saved host scan: `os_sca` on Windows and Linux, `sca` elsewhere (or when `sca` is the only report the machine has).
+- `sync machine` collects the OS packages of this machine (Windows, Linux), with no vulnerability lookup and no report, so no earlier scan is needed. It replaces the list the machine's scans already fill: `os_sca`, or `sca` when the only saved report is `sca` (as `ubel-apt` / `-dnf` / `-yum` write). On macOS it sends the packages of the latest saved scan.
 
 If the console is unreachable or refuses a report, the scanner prints a warning and carries on: reports are always saved locally and the exit code does not change.
