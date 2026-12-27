@@ -9,7 +9,7 @@
 //   4. (machines only) the report's JSON, zipped alone, replaces the machine's latest zip for this asset + report type
 //                                               — the baseline the next scan's diffs are made against (see ./baseline.js)
 //   5. POST /api/v1/reports/{id}/complete       verdict + numbers computed here from the canonical report
-//   6. the inventory's purls / CPEs to the scan's watchlist, when its key names one (./watchlist.js)
+//   6. the inventory, as JSONL, to the scan's watchlist, when its key names one (./watchlist.js)
 import os from 'node:os';
 import { isObj } from '../../canonical/common.js';
 import { MinervaClient, MinervaError, MAX_ZIP_BYTES, sha256Hex } from './client.js';

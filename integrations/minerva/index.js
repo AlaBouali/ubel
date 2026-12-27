@@ -4,7 +4,7 @@
 //   credentials.js   $HOME/.ubel/console/<org_id>/credentials.json, one per joined organization, and current.json (the organization in use)
 //   session.js       the scan's start (when the scanner starts), keep-alive and end
 //   report.js        canonical report → the `complete` body, and the whole push (the machine's latest zip included)
-//   watchlist.js     the report's purls / CPEs → the watchlist named in the scan's UBEL-KEY (at the push, and on `ubel-console sync`)
+//   watchlist.js     the report's inventory, as JSONL → the watchlist named in the scan's UBEL-KEY (at the push, and on `ubel-console sync`)
 //   baseline.js      the machine's latest zip from the console, in memory, as the baseline of the diffs
 //   cli.js           `ubel-console join <url>`, `list`, `switch <org_id>`, `leave <org_id>`, `sync asset|machine`
 export { MinervaClient, MinervaError, joinMachine, parseJoinUrl, sha256Hex, MAX_ZIP_BYTES } from './client.js';
@@ -12,4 +12,4 @@ export { loadCredentials, saveCredentials, credentialsPath, isValidDomain, isVal
 export { reportToConsole, pushReport, buildCompletePayload, canonicalFromEntries, latestZipFromEntries } from './report.js';
 export { startScan, endScan } from './session.js';
 export { remoteBaseline, forgetLatest } from './baseline.js';
-export { sendToWatchlist, syncRepoWatchlist, syncMachineWatchlist, watchlistLines } from './watchlist.js';
+export { sendToWatchlist, syncRepoWatchlist, syncMachineWatchlist, watchlistItems } from './watchlist.js';

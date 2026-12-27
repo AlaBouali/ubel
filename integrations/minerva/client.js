@@ -245,27 +245,28 @@ export class MinervaClient {
   }
 
   /**
-   * Sends the packages (one purl or CPE per line) to the watchlist the scan's key names in `assigned_watchlist_domain`, with the header
+   * Sends the packages, as a JSONL file (one `{id, name, version, ecosystem, license}` per line), to the watchlist the scan's key names in `assigned_watchlist_domain`, with the header
    * `UBEL-KEY`. The API key is never sent. Nothing is sent unless the key gives a domain name.
    * A failure (no answer, or any error status but 401 / 403) is tried again, up to 3 attempts in 90 s, with jittered waits. An answer that the report
    * was already submitted (a repeat whose first answer was lost) is success.
    * @param {string} reportId
-   * @param {string[]} lines
+   * @param {{id:string, name:string, version:string, ecosystem:string, license:string}[]} items
    * @param {{onDuplicate?:() => void}} [o]  called when the watchlist answers that it already has the report
    * @returns {Promise<string|null>} the domain it went to; null when the key gives none
    */
-  async updateWatchlist(reportId, lines, { onDuplicate } = {}) {
+  async updateWatchlist(reportId, items, { onDuplicate } = {}) {
     const key = this.#scanKeys.get(reportId);
     const domain = key && claims(key).assigned_watchlist_domain;
     if (typeof domain !== 'string' || !domain.trim()) return null;
     const endpoint = 'POST <watchlist>/v1/watchlist';
     if (!isValidDomain(domain)) throw new MinervaError(`${endpoint}: the UBEL-KEY names an invalid domain`, { endpoint });
     const url = `${LOOPBACK_RE.test(domain) ? 'http' : 'https'}://${domain}/v1/watchlist`;
+    const jsonl = items.map((item) => `${JSON.stringify(item)}\n`).join('');
     const submitted = (e) => e.status === 409 && /already submitted/i.test(e.message);
     try {
       await retrying((left) => request(url, {
-        method: 'POST', headers: { 'UBEL-KEY': key, 'Content-Type': 'text/plain; charset=utf-8', 'User-Agent': userAgent(), Accept: 'application/json' },
-        body: `${lines.join('\n')}\n`, timeoutMs: Math.min(WATCHLIST_TIMEOUT_MS, left), endpoint, fetchImpl: this.fetch,
+        method: 'POST', headers: { 'UBEL-KEY': key, 'Content-Type': 'application/x-ndjson; charset=utf-8', 'User-Agent': userAgent(), Accept: 'application/json' },
+        body: jsonl, timeoutMs: Math.min(WATCHLIST_TIMEOUT_MS, left), endpoint, fetchImpl: this.fetch,
       }), { attempts: 3, baseMs: this.retryBaseMs, jitter: true, limitMs: WATCHLIST_LIMIT_MS, retryable: (e) => e.status !== 401 && e.status !== 403 && !submitted(e) });
     } catch (e) {
       if (!submitted(e)) throw e;
