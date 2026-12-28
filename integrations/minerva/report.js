@@ -10,6 +10,7 @@
 //                                               — the baseline the next scan's diffs are made against (see ./baseline.js)
 //   5. POST /api/v1/reports/{id}/complete       verdict + numbers computed here from the canonical report
 //   6. the inventory, as JSONL, to the scan's watchlist, when its key names one (./watchlist.js)
+//   7. an SCA report's findings, as JSONL, to the scan's findings service, when its key names one (./findings.js)
 import os from 'node:os';
 import { isObj } from '../../canonical/common.js';
 import { MinervaClient, MinervaError, MAX_ZIP_BYTES, sha256Hex } from './client.js';
@@ -18,6 +19,7 @@ import { forgetLatest, keepsLatest } from './baseline.js';
 import { buildZip } from '../../sca/zip_writer.js';
 import { scanSession, endScan } from './session.js';
 import { sendToWatchlist } from './watchlist.js';
+import { sendFindings } from './findings.js';
 
 const ASSET_ID_RE = /^[0-9a-f]{32}$/;
 const CANONICAL_ENTRY_RE = /^report\.([A-Za-z0-9_]+)\.json$/;
@@ -77,7 +79,8 @@ function blockReasons(canon, violating) {
  * Pushes one report. Resolves `{ ok:true, status }` or `{ ok:false, step, error }`; never throws (a scan must not fail because a console is
  * down), and says nothing about it itself: the caller decides what to print.
  * Before `complete`, a machine's key also replaces the machine's latest zip (best effort: a failure is `latest_error`, the push is still ok).
- * After `complete`, the packages go to the watchlist (best effort: `watchlist`, or `watchlist_error`).
+ * After `complete`, the packages go to the watchlist (best effort: `watchlist`, or `watchlist_error`) and an SCA report's findings go to
+ * the findings service (best effort: `findings`, or `findings_error`).
  * @param {{zip:Buffer, canon:object, entries?:object[], creds:{domain:string, scheme?:string, token:string, machine_id?:string|null}, client?:MinervaClient}} o
  */
 export async function pushReport({ zip, canon, entries, creds, client }) {
@@ -118,7 +121,8 @@ export async function pushReport({ zip, canon, entries, creds, client }) {
     step = 'complete';
     const done = await c.complete(si.report_id, payload);
     const listed = await sendToWatchlist(c, { reportId: si.report_id, scanType: scan.scan_type, canon });
-    return { ok: true, status: done?.status ?? null, report_id: si.report_id, ...(latest_error ? { latest_error } : {}), ...listed };
+    const logged = await sendFindings(c, { reportId: si.report_id, scanType: scan.scan_type, canon });
+    return { ok: true, status: done?.status ?? null, report_id: si.report_id, ...(latest_error ? { latest_error } : {}), ...listed, ...logged };
   } catch (e) {
     return { ok: false, step, error: e instanceof MinervaError || e instanceof Error ? e.message : String(e) };
   } finally {
@@ -142,6 +146,8 @@ export async function reportToConsole({ zip, entries, cli = 'ubel', log = consol
     if (r.latest_error) console.warn(`[${cli}] Console latest report not updated: ${r.latest_error}`);
     if (r.watchlist) log(`[${cli}] Watchlist      : ${r.watchlist.packages} package${r.watchlist.packages === 1 ? '' : 's'} sent to ${r.watchlist.domain}`);
     if (r.watchlist_error) console.warn(`[${cli}] Watchlist not updated: ${r.watchlist_error}`);
+    if (r.findings) log(`[${cli}] Findings       : ${r.findings.count} finding${r.findings.count === 1 ? '' : 's'}, ${r.findings.upgrades} recommended upgrade${r.findings.upgrades === 1 ? '' : 's'} sent to ${r.findings.domain}`);
+    if (r.findings_error) console.warn(`[${cli}] Findings not sent: ${r.findings_error}`);
   } else console.warn(`[${cli}] Console upload failed at "${r.step}": ${r.error}`);
   return r;
 }

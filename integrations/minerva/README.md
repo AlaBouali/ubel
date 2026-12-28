@@ -48,4 +48,24 @@ A JSONL file (`Content-Type: application/x-ndjson`): one JSON object per line, o
 | `ecosystem` | `npm`, `python`, `java`, `ubuntu`, `windows`, `wordpress_plugin`, … (can be empty). |
 | `license` | An SPDX expression, normalized by `sca/license_checker.js` (`Apache 2.0` → `Apache-2.0`, `GPLv2+` → `GPL-2.0-or-later`). Empty when unknown or unreadable. npm's `UNLICENSED` is `Proprietary`. An identifier the normalizer does not know is kept as written. When binary packages share a source package, their licenses are joined with `AND`. |
 
+### What is sent to the findings service
+
+The findings of an SCA report (`sca`, `os_sca`, `docker_sca`, `agent_sca`, `<editor>_sca`), after it is pushed, to the domain the scan's `UBEL-KEY` names in `assigned_findings_domain` (`POST /v1/findings`, header `UBEL-KEY`). Nothing is sent when it names none, for firewall, secrets-only or license-only reports, or for a scan that did not look for vulnerabilities. A report with no findings is sent too, as an empty file.
+
+One JSON object per line. One line per finding:
+
+```json
+{"finding_id":"…","rule_id":"…","affected_component_id":"pkg:npm/lodash@4.17.20","affected_component_name":"lodash (npm) : 4.17.20","affected_component_type":"dependency","severity":"high","confidence":"high","violate_policy":true,"status":"reachable","type":"sc_vuln","observation":false,"fixes":[{"version":"4.17.21","recommended":true,"compatibility_level":"high"}]}
+```
+
+Then one line per package or dependency with recommended versions (the engine's `suggested_fixes`):
+
+```json
+{"component_id":"pkg:npm/lodash@4.17.20","component_name":"lodash (npm) : 4.17.20","component_type":"dependency","recommendations":[{"version":"4.17.21","range":"4.17.x","scope":"minor","count":2,"vulnerabilities":["GHSA-…"]}]}
+```
+
+The engine plans upgrades for policy-violating findings only, so `count` and `vulnerabilities` are about those.
+
+The fields are those of the canonical report (`canonical/SCHEMA.md`). `fixes` is the advisory's ranked fix versions (`fix_versions_ranked`), for `sc_vuln` and `sc_infection` findings; it is empty for the others (secrets, licenses). No prose is sent: the console words the advice in the reader's language. The report, organization, asset and machine ids come from the key.
+
 If the console is unreachable or refuses a report, the scanner prints a warning and carries on: reports are always saved locally and the exit code does not change.

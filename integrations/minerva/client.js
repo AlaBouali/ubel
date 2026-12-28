@@ -12,6 +12,7 @@
 //   POST /api/v1/refresh_watchlist              refreshWatchlist() a UBEL-KEY to sync an asset's watchlist outside a scan (`ubel-console sync`)
 //   POST /api/v1/machines/join/{token}          joinMachine()   no API key: the invitation link is the credential; sends the OS username, gets the org id, name and slug
 //   POST <watchlist>/v1/watchlist               updateWatchlist() the packages, to the domain named in the UBEL-KEY, with that key only
+//   POST <findings>/v1/findings                 uploadFindings()  an SCA report's findings, likewise
 //
 // Starting a scan sends `UBEL-API-KEY` and returns the scan's `UBEL-KEY`, which the upload-url and complete calls send.
 // Redirects are never followed on a call that carries a key: a 3xx is an error that names the Location.
@@ -23,10 +24,10 @@ export const MAX_ZIP_BYTES = 33554432;   // upload-url accepts 1..32 MiB
 const API_TIMEOUT_MS = 30_000;
 const PUT_TIMEOUT_MS = 300_000;
 const KEEPALIVE_MS = 30 * 60_000;
-const WATCHLIST_TIMEOUT_MS = 60_000;
+const SERVICE_TIMEOUT_MS = 60_000;   // the watchlist and the findings service
 // How long one call may take in all, attempts and pauses together: a server that does not answer must not hold up a scan (or an install).
 const API_LIMIT_MS = 45_000;
-const WATCHLIST_LIMIT_MS = 90_000;
+const SERVICE_LIMIT_MS = 90_000;
 const LOOPBACK_RE = /^(localhost|127(\.\d{1,3}){3}|\[::1\])(:\d+)?$/i;   // the only hosts reached over plain http
 
 export class MinervaError extends Error {
@@ -245,29 +246,48 @@ export class MinervaClient {
   }
 
   /**
-   * Sends the packages, as a JSONL file (one `{id, name, version, ecosystem, license}` per line), to the watchlist the scan's key names in `assigned_watchlist_domain`, with the header
-   * `UBEL-KEY`. The API key is never sent. Nothing is sent unless the key gives a domain name.
-   * A failure (no answer, or any error status but 401 / 403) is tried again, up to 3 attempts in 90 s, with jittered waits. An answer that the report
-   * was already submitted (a repeat whose first answer was lost) is success.
+   * Sends the packages, as a JSONL file (one `{id, name, version, ecosystem, license}` per line), to the watchlist the scan's key names in
+   * `assigned_watchlist_domain` (see #sendLines).
    * @param {string} reportId
    * @param {{id:string, name:string, version:string, ecosystem:string, license:string}[]} items
    * @param {{onDuplicate?:() => void}} [o]  called when the watchlist answers that it already has the report
    * @returns {Promise<string|null>} the domain it went to; null when the key gives none
    */
-  async updateWatchlist(reportId, items, { onDuplicate } = {}) {
+  updateWatchlist(reportId, items, o) {
+    return this.#sendLines(reportId, { claim: 'assigned_watchlist_domain', apiPath: '/v1/watchlist', service: 'watchlist' }, items, o);
+  }
+
+  /**
+   * Sends a report's findings and recommended upgrades, as a JSONL file (one per line, ./findings.js), to the findings service the scan's key names in
+   * `assigned_findings_domain` (see #sendLines). An empty list is sent too: the report found nothing.
+   * @param {string} reportId
+   * @param {object[]} items
+   * @returns {Promise<string|null>} the domain it went to; null when the key gives none
+   */
+  uploadFindings(reportId, items, o) {
+    return this.#sendLines(reportId, { claim: 'assigned_findings_domain', apiPath: '/v1/findings', service: 'findings' }, items, o);
+  }
+
+  /**
+   * POSTs `items` as JSONL to the service the scan's key names in `claim`, with the header `UBEL-KEY`. The API key is never sent. Nothing
+   * is sent unless the key gives a domain name.
+   * A failure (no answer, or any error status but 401 / 403) is tried again, up to 3 attempts in 90 s, with jittered waits. An answer that
+   * the report was already submitted (a repeat whose first answer was lost) is success.
+   */
+  async #sendLines(reportId, { claim, apiPath, service }, items, { onDuplicate } = {}) {
     const key = this.#scanKeys.get(reportId);
-    const domain = key && claims(key).assigned_watchlist_domain;
+    const domain = key && claims(key)[claim];
     if (typeof domain !== 'string' || !domain.trim()) return null;
-    const endpoint = 'POST <watchlist>/v1/watchlist';
+    const endpoint = `POST <${service}>${apiPath}`;
     if (!isValidDomain(domain)) throw new MinervaError(`${endpoint}: the UBEL-KEY names an invalid domain`, { endpoint });
-    const url = `${LOOPBACK_RE.test(domain) ? 'http' : 'https'}://${domain}/v1/watchlist`;
+    const url = `${LOOPBACK_RE.test(domain) ? 'http' : 'https'}://${domain}${apiPath}`;
     const jsonl = items.map((item) => `${JSON.stringify(item)}\n`).join('');
     const submitted = (e) => e.status === 409 && /already submitted/i.test(e.message);
     try {
       await retrying((left) => request(url, {
         method: 'POST', headers: { 'UBEL-KEY': key, 'Content-Type': 'application/x-ndjson; charset=utf-8', 'User-Agent': userAgent(), Accept: 'application/json' },
-        body: jsonl, timeoutMs: Math.min(WATCHLIST_TIMEOUT_MS, left), endpoint, fetchImpl: this.fetch,
-      }), { attempts: 3, baseMs: this.retryBaseMs, jitter: true, limitMs: WATCHLIST_LIMIT_MS, retryable: (e) => e.status !== 401 && e.status !== 403 && !submitted(e) });
+        body: jsonl, timeoutMs: Math.min(SERVICE_TIMEOUT_MS, left), endpoint, fetchImpl: this.fetch,
+      }), { attempts: 3, baseMs: this.retryBaseMs, jitter: true, limitMs: SERVICE_LIMIT_MS, retryable: (e) => e.status !== 401 && e.status !== 403 && !submitted(e) });
     } catch (e) {
       if (!submitted(e)) throw e;
       onDuplicate?.();
