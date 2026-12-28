@@ -627,7 +627,7 @@ function hasComplianceControl(item, fwName, controlId) {
         }
 
 function complianceMatchesFor(fwName, controlId) {
-            const pick = (list) => (list || []).filter(x => hasComplianceControl(x, fwName, controlId));
+            const pick = (list) => (list || []).filter(x => !x.is_ignored && hasComplianceControl(x, fwName, controlId));
             return {
                 vulns: pick(reportData.vulnerabilities),
                 secrets: pick((reportData.secrets || {}).findings),
@@ -706,7 +706,7 @@ function openComplianceModal(fwIdx, cIdx) {
             const control = fw && fw.controls && fw.controls[cIdx];
             if (!fw || !control) return;
 
-            const mapsToControl = (item) => !!(item.compliance && item.compliance.frameworks &&
+            const mapsToControl = (item) => !item.is_ignored && !!(item.compliance && item.compliance.frameworks &&
                 item.compliance.frameworks.some(f => f.name === fw.name && f.controls.some(c => c.id === control.id)));
 
             const vulnMatches = (reportData.vulnerabilities || []).filter(mapsToControl);

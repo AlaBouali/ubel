@@ -91,12 +91,12 @@ function openFindingModal(index) {
 }
 
 function mobileComplianceMatches(frameworkName, controlId) {
-  return allFindings.filter(f => (f.compliance?.frameworks || []).some(fw =>
+  return allFindings.filter(f => !f.is_ignored && (f.compliance?.frameworks || []).some(fw =>
     fw.name === frameworkName && (fw.controls || []).some(control => control.id === controlId)));
 }
 
 function mobileComplianceFrameworkMatches(frameworkName) {
-  return allFindings.filter(f => (f.compliance?.frameworks || []).some(fw => fw.name === frameworkName));
+  return allFindings.filter(f => !f.is_ignored && (f.compliance?.frameworks || []).some(fw => fw.name === frameworkName));
 }
 
 function renderCompliance() {

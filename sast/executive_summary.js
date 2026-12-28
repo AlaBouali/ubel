@@ -40,7 +40,7 @@
 
 import { createHash } from "node:crypto";
 import { evaluateSastGate } from "./sast_gate.js";
-import { getComplianceForSastFinding } from "../sca/compliance_mappings.js";
+import { getComplianceForSastFinding, summarizeCompliance } from "../sca/compliance_mappings.js";
 
 const LEVEL_RANK  = { critical: 4, high: 3, medium: 2, low: 1 };
 const LEVEL_LABEL = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
@@ -574,6 +574,40 @@ function buildMethodology(ctx) {
   if (unreadable > 0) limitations.push(`${count(unreadable, "code unit")} could not be analyzed (${staticEng ? "the rule engine failed on them" : "unreadable AI reply"}), so absent findings there are not evidence of a clean result.`);
 
   return { steps, rating_rules: ratingRules, severity_note: severityNote, prioritization, timeframes, limitations };
+}
+
+// ── Compliance summary (meta.compliance_summary) ─────────────────────────────
+// Used by main.js, and again by canonical/ignored.js without the ignored findings.
+// The non-secret run settings the report needs in order to say what was and
+// was not checked (verification off, diff mode, chunk limits, ...). Built from
+// an explicit whitelist — never spread `opts`, which carries the API key and
+// endpoint.
+// Compliance covers VERIFIED findings only (is_valid === true: verification confirmed a real weakness). Candidates that verification
+// dismissed as false alarms, and ones it could not settle or that were never verified (--no-verify), are left out of the per-finding
+// mapping and of this summary, so a framework count never includes something the tool itself judged not to be a weakness.
+// `scope` records the basis and what was excluded, so the report can say so.
+export function complianceSummaryForVerified(results, verifyRan) {
+  const all = results.flatMap(chunk => (chunk.findings || []).filter(f => !f._parse_error));
+  const verified = all.filter(f => f.is_valid === true);
+  const dismissed = all.filter(f => f.is_valid === false).length;
+  const notVerified = all.length - verified.length - dismissed;
+  // one entry per verified finding (null = a verified finding with no mapping), so the coverage figure is relative to verified findings
+  const summary = summarizeCompliance(verified.map(f => f.compliance));
+  summary.scope = {
+    basis: 'verified',
+    verification_ran: verifyRan,
+    findings_total: all.length,
+    findings_verified: verified.length,
+    findings_dismissed: dismissed,
+    findings_not_verified: notVerified,
+  };
+  summary.scope_note = !verifyRan
+    ? 'Verification was switched off, so no finding is verified and none is mapped to a compliance framework.'
+    : `Compliance references cover the ${verified.length} finding${verified.length === 1 ? '' : 's'} confirmed by verification only` +
+      (dismissed || notVerified
+        ? `; ${[dismissed ? `${dismissed} dismissed as false alarm${dismissed === 1 ? '' : 's'}` : '', notVerified ? `${notVerified} not verified` : ''].filter(Boolean).join(' and ')} ${dismissed + notVerified === 1 ? 'is' : 'are'} left out.`
+        : '.');
+  return summary;
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────

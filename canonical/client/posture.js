@@ -35,7 +35,7 @@ function hasComplianceControl(f, fwName, controlId) {
 }
 
 function complianceMatchesFor(fwName, controlId) {
-  return (reportData.findings || []).filter(f => hasComplianceControl(f, fwName, controlId));
+  return (reportData.findings || []).filter(f => !f.is_ignored && hasComplianceControl(f, fwName, controlId));
 }
 
 function complianceStatsFromMatches(matches) {

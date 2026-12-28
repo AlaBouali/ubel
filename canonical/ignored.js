@@ -5,7 +5,7 @@ import { arr, isObj, sha, STATUS, TYPES } from './common.js';
 import { evaluatePolicy } from '../sca/policy.js';
 import { buildExecutiveSummary as scaSummary } from '../sca/executive_summary.js';
 import { summarizeCompliance } from '../sca/compliance_mappings.js';
-import { buildSastExecutiveSummary } from '../sast/executive_summary.js';
+import { buildSastExecutiveSummary, complianceSummaryForVerified } from '../sast/executive_summary.js';
 import { buildExecutiveSummary as postureSummary } from '../vm/lib/executive_summary.js';
 import { buildExecutiveSummary as cloudSummary } from '../cloud/lib/executive_summary.js';
 import { buildExecutiveSummary as easmSummary } from '../easm/lib/executive_summary.js';
@@ -113,8 +113,8 @@ function decide(t, payload, family, ignored, fresh, violated) {
   };
 }
 
-// ── executive summary ───────────────────────────────────────────────────────
-// Written by the scanner before the ignored findings were known: the same builder runs again over the payload without them.
+// ── compliance and executive summary ────────────────────────────────────────
+// Both are written by the scanner before the ignored findings were known: they are computed again over the payload without them.
 
 // Every list item (and a finding's nested `vuln`) gets a `_ref`, which the adapters carry into `details`.
 function tag(node, next = { n: 0 }, mark = false) {
@@ -135,6 +135,74 @@ function prune(node, drop) {
 
 const advisoryKey = (name, version, id) => `${name}@${version ?? ''}|${id}`;
 
+// The advisories that are ignored for every occurrence, as "component id|advisory id".
+function ignoredAdvisories(q, t) {
+  const key = (v) => `${v.affected_package_id}|${v.id}`;
+  const kept = new Set(arr(q.vulnerabilities).map(key));
+  return new Set(t.findings.filter((f) => f.is_ignored && f.details?.id && f.details.affected_package_id).map((f) => key(f.details)).filter((k) => !kept.has(k)));
+}
+
+// Upgrade advice (`suggested_fixes`) without the ignored advisories, as integrations/minerva/findings.js upgradeItems() sends it.
+function dropIgnoredFixes(inventory, gone) {
+  for (const item of arr(inventory)) {
+    const sf = item?.suggested_fixes;
+    if (!isObj(sf)) continue;
+    const left = (list) => arr(list).filter((v) => !gone.has(`${item.id}|${v?.id}`));
+    const fixes = arr(sf.fixes).map((f) => {
+      const all = arr(f?.vulnerabilities);
+      const rest = left(all);
+      if (rest.length === all.length) return f;
+      return rest.length ? { ...f, vulnerabilities: rest, count: rest.length } : null;
+    }).filter(Boolean);
+    item.suggested_fixes = { ...sf, fixes, ...(Array.isArray(sf.unfixed) ? { unfixed: left(sf.unfixed) } : {}) };
+  }
+}
+
+// EASM repeats a component's advisories on the component itself (state, count) and on every scope entry: the ignored ones leave those too.
+function easmAdjust(q, t) {
+  const gone = ignoredAdvisories(q, t);
+  if (q.stats?.secrets && typeof q.stats.secrets === 'object') q.stats.secrets = { ...q.stats.secrets, total: arr(q.secrets).length };
+  if (!gone.size) return;
+  for (const s of arr(q.scope)) {
+    if (Array.isArray(s.vulnerabilities)) s.vulnerabilities = s.vulnerabilities.filter((v) => !gone.has(`${v.affected_package_id}|${v.id}`));
+  }
+  const infected = new Set(arr(q.vulnerabilities).filter((v) => v.is_infection).map((v) => v.affected_package_id));
+  const vulnerable = new Set(arr(q.vulnerabilities).map((v) => v.affected_package_id));
+  const lost = new Map();
+  for (const k of gone) { const id = k.slice(0, k.lastIndexOf('|')); lost.set(id, (lost.get(id) || 0) + 1); }
+  const counts = q.stats?.state_counts ? { ...q.stats.state_counts } : null;
+  for (const c of arr(q.inventory)) {
+    if (!lost.has(c.id)) continue;
+    // the summary reads the difference between these counts and the listed advisories as "hidden by the severity filter"
+    if (c.vulnerabilities_count != null) c.vulnerabilities_count = Math.max(0, c.vulnerabilities_count - lost.get(c.id));
+    const state = infected.has(c.id) ? 'infected' : vulnerable.has(c.id) ? 'vulnerable' : 'safe';
+    if (counts && c.state !== state) {
+      if (counts[c.state] > 0) counts[c.state]--;
+      counts[state] = (counts[state] || 0) + 1;
+    }
+    c.state = state;
+  }
+  if (counts) q.stats.state_counts = counts;
+  dropIgnoredFixes(q.inventory, gone);
+}
+
+// The module's own `compliance_summary` over what is left, counted over the same lists the module counts it over. Its disclaimer is kept.
+function recountCompliance(q, family) {
+  if (family === 'sast') {
+    const old = q.meta?.compliance_summary;
+    if (!old) return null;
+    q.meta.compliance_summary = { ...complianceSummaryForVerified(q.results, old.scope?.verification_ran ?? true), disclaimer: old.disclaimer };
+    return q.meta.compliance_summary;
+  }
+  const old = q.compliance_summary;
+  if (!old) return null;
+  const list = family === 'sca' ? [...arr(q.vulnerabilities), ...arr(q.secrets?.findings)]
+    : family === 'easm' || family === 'appscan' || family === 'mcp' ? [...arr(q.vulnerabilities), ...arr(q.misconfigurations), ...arr(q.secrets)]
+    : arr(q.findings);
+  q.compliance_summary = { ...summarizeCompliance(list.map((x) => x.compliance)), ...(old.disclaimer ? { disclaimer: old.disclaimer } : {}) };
+  return q.compliance_summary;
+}
+
 function scaAdjust(q, t) {
   if (isObj(q.decision) && isObj(t.policy.decision)) q.decision = { ...q.decision, allowed: t.policy.decision.allowed, reason: t.policy.decision.reason };
   if (q.secrets) q.secrets = { ...q.secrets, count: arr(q.secrets.findings).length };
@@ -153,45 +221,60 @@ function scaAdjust(q, t) {
       if (by?.[risk] > 0) { by[risk]--; by.low = (by.low || 0) + 1; }
     }
   }
-  if (q.compliance_summary) q.compliance_summary = summarizeCompliance([...arr(q.vulnerabilities), ...arr(q.secrets?.findings)].map((x) => x.compliance));
+  dropIgnoredFixes(q.inventory, ignoredAdvisories(q, t));
 }
 
 /**
- * The executive summary without the ignored findings, or the scanner's own when it cannot be rebuilt.
+ * Replaces `t.compliance_summary` and `t.executive_summary` with ones that leave the ignored findings out. Either one stays the
+ * scanner's own when it cannot be rebuilt.
  * @param {(payload:object) => object[]} translate  the findings of a payload, in the order of `t.findings`
  */
-export function summaryWithoutIgnored(t, payload, family, translate) {
+export function rebuildWithoutIgnored(t, payload, family, translate) {
   const old = t.executive_summary;
   const count = t.findings.filter((f) => f.is_ignored).length;
-  if (old == null || !count) return old;
+  if (!count || (old == null && t.compliance_summary == null)) return;
+  let q;
   try {
-    const tagged = tag(JSON.parse(JSON.stringify(payload)));
-    const goneRefs = new Set(), keptRefs = new Set(), goneKeys = new Set();
-    translate(tagged).forEach((f, i) => {
-      const d = f.details || {};
-      const ignored = t.findings[i].is_ignored;
-      if (d._ref) (ignored ? goneRefs : keptRefs).add(d._ref);
-      if (ignored && d.id && d.affected_dependency) goneKeys.add(advisoryKey(d.affected_dependency, d.affected_dependency_version, d.id));
-    });
-    const gone = (ref) => goneRefs.has(ref) && !keptRefs.has(ref);
-    const q = prune(tagged, (x) => gone(x._ref) || gone(x.vuln?._ref)
-      || (x.component?.advisory != null && goneKeys.has(advisoryKey(x.component.name, x.component.version, x.component.advisory))));
+    q = payloadWithoutIgnored(t, payload, translate);
+    if (family === 'sca') scaAdjust(q, t);
+    else if (family === 'easm') easmAdjust(q, t);
+    // before the summary: the vm / k8s and EASM summaries read the figures from the payload
+    const compliance = recountCompliance(q, family);
+    if (compliance && t.compliance_summary != null) t.compliance_summary = compliance;
+  } catch (e) {
+    console.warn(`[canonical] ignored findings not left out of the compliance summary: ${e.message}`);
+    return;
+  }
+  if (old == null) return;
+  try {
     let next;
-    if (family === 'sca') { scaAdjust(q, t); next = scaSummary(q); }
+    if (family === 'sca') next = scaSummary(q);
     else if (family === 'sast') next = buildSastExecutiveSummary(q.results, q.meta);
     else if (family === 'cloud') next = cloudSummary(q);
-    else if (family === 'easm') {
-      if (q.stats?.secrets && typeof q.stats.secrets === 'object') q.stats.secrets = { ...q.stats.secrets, total: arr(q.secrets).length };
-      next = easmSummary(q);
-    } else if (family === 'appscan' || family === 'mcp') next = appSummary(q);
+    else if (family === 'easm') next = easmSummary(q);
+    else if (family === 'appscan' || family === 'mcp') next = appSummary(q);
     else next = postureSummary(q);
     if (old.cover) next.cover = old.cover;   // the same report: same title page and id
     const note = `${count} ignored finding(s) are left out of this summary; the report still lists them, marked as ignored.`;
     if (Array.isArray(next.notes)) next.notes.push(note);
     else if (Array.isArray(next.paragraphs)) next.paragraphs.push(note);
-    return next;
+    t.executive_summary = next;
   } catch (e) {
     console.warn(`[canonical] executive summary not rebuilt: ${e.message}`);
-    return old;
   }
+}
+
+// A copy of the payload without the entries the ignored findings were translated from.
+function payloadWithoutIgnored(t, payload, translate) {
+  const tagged = tag(JSON.parse(JSON.stringify(payload)));
+  const goneRefs = new Set(), keptRefs = new Set(), goneKeys = new Set();
+  translate(tagged).forEach((f, i) => {
+    const d = f.details || {};
+    const ignored = t.findings[i].is_ignored;
+    if (d._ref) (ignored ? goneRefs : keptRefs).add(d._ref);
+    if (ignored && d.id && d.affected_dependency) goneKeys.add(advisoryKey(d.affected_dependency, d.affected_dependency_version, d.id));
+  });
+  const gone = (ref) => goneRefs.has(ref) && !keptRefs.has(ref);
+  return prune(tagged, (x) => gone(x._ref) || gone(x.vuln?._ref)
+    || (x.component?.advisory != null && goneKeys.has(advisoryKey(x.component.name, x.component.version, x.component.advisory))));
 }

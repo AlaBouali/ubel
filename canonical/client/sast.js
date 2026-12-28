@@ -9,6 +9,19 @@
 // The module's own "chunks" view of the results: the same projection sast/html_report_generator.js makes (no source code in the report).
 const reportData = (function (C) {
   const st = C.stats || {};
+  // The chunks carry their own copies of the findings, which do not say what is ignored: taken from the canonical findings.
+  const keyOf = function (chunkId, f) { return JSON.stringify([chunkId, f.vuln_class || null, f.line || null, f.code_snippet || null]); };
+  const ignored = new Map();
+  C.findings.forEach(function (f) {
+    if (f.is_ignored !== true) return;
+    const k = keyOf(f.affected_component_id, f.details || {});
+    ignored.set(k, (ignored.get(k) || 0) + 1);
+  });
+  const isIgnored = function (chunkId, f) {
+    const k = keyOf(chunkId, f), left = ignored.get(k) || 0;
+    if (left) ignored.set(k, left - 1);
+    return left > 0;
+  };
   const chunks = C.inventory.filter(function (c) { return c.type === 'code'; }).map(function (c) {
     const chunk = c.details;
     return {
@@ -20,7 +33,7 @@ const reportData = (function (C) {
           vuln_class: f.vuln_class || null, title: f.title || null, description: f.description || null, code_snippet: f.code_snippet || null,
           confidence: f.confidence || null, severity: f.severity || null, line: f.line || null, is_valid: f.is_valid ?? null,
           reason: f.reason || null, verification_error: f.verification_error || null, taint: f.taint || null, cwe: f.cwe || [],
-          compliance: f.compliance || null, _parse_error: f._parse_error || false,
+          compliance: f.compliance || null, is_ignored: isIgnored(chunk.id, f), _parse_error: f._parse_error || false,
         };
       }),
     };
@@ -606,7 +619,7 @@ function hasComplianceControl(f, fwName, controlId) {
 }
 
 function complianceMatchesFor(fwName, controlId) {
-  return getAllFindings().filter(({ finding: f }) => hasComplianceControl(f, fwName, controlId));
+  return getAllFindings().filter(({ finding: f }) => !f.is_ignored && hasComplianceControl(f, fwName, controlId));
 }
 
 function complianceStatsFromMatches(matches) {
@@ -711,7 +724,7 @@ function openComplianceModal(fwIdx, cIdx) {
   if (!fw || !control) return;
 
   const matches = getAllFindings().filter(({ finding: f }) =>
-    f.compliance && f.compliance.frameworks &&
+    !f.is_ignored && f.compliance && f.compliance.frameworks &&
     f.compliance.frameworks.some(x => x.name === fw.name && x.controls.some(c => c.id === control.id))
   );
 

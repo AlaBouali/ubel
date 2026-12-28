@@ -76,7 +76,7 @@ function hasComplianceControl(item, fwName, controlId) {
 }
 
 function complianceMatchesFor(fwName, controlId) {
-  const pick = (list) => (list || []).filter(x => hasComplianceControl(x, fwName, controlId));
+  const pick = (list) => (list || []).filter(x => !x.is_ignored && hasComplianceControl(x, fwName, controlId));
   return {
     vulns: pick(reportData.vulnerabilities),
     misconfigs: pick(reportData.misconfigurations),
@@ -555,9 +555,9 @@ function renderCompliance() {
   const coverageEl = document.getElementById('compliance-coverage');
   const coverageValueEl = document.getElementById('compliance-coverage-value');
   const mapped = (item) => !!(item.compliance && item.compliance.frameworks && item.compliance.frameworks.length);
-  const allVulns = reportData.vulnerabilities || [];
-  const allMisconfigs = reportData.misconfigurations || [];
-  const allSecrets = reportData.secrets || [];
+  const allVulns = (reportData.vulnerabilities || []).filter(x => !x.is_ignored);
+  const allMisconfigs = (reportData.misconfigurations || []).filter(x => !x.is_ignored);
+  const allSecrets = (reportData.secrets || []).filter(x => !x.is_ignored);
   const distinctCves = new Set(allVulns.map(v => v.id));
   const mappedCves = new Set(allVulns.filter(v => mapped(v)).map(v => v.id));
   const parts = [];

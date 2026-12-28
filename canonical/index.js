@@ -24,7 +24,7 @@ import { restore as restoreAppscan } from './adapters/appscan.js';
 import { restore as restoreMcp } from './adapters/mcp.js';
 import { buildZip } from '../sca/zip_writer.js';
 import { reportToConsole, fetchIgnored } from '../integrations/minerva/index.js';
-import { applyIgnored, summaryWithoutIgnored } from './ignored.js';
+import { applyIgnored, rebuildWithoutIgnored } from './ignored.js';
 
 export { SCHEMA_VERSION };
 const ADAPTERS = { sca, sast, cloud, posture, runtime, identity, appscan, mcp, easm };
@@ -63,10 +63,11 @@ export function toCanonical(payload, opts = {}) {
   const t = normalizeReport(raw, { fail_on: opts.fail_on, scan_info: raw.metadata?.scan_info });
   const findings = t.findings;
   const inventory = t.inventory;
-  if (opts.ignored?.size) {
-    const applied = applyIgnored(t, payload, family, opts.ignored);
+  // also when the payload already marks them (the SCA engine does, before its own policy) and no list is given here
+  if (opts.ignored?.size || findings.some((f) => f.is_ignored)) {
+    const applied = applyIgnored(t, payload, family, opts.ignored ?? new Map());
     opts.onIgnored?.(applied);
-    t.executive_summary = summaryWithoutIgnored(t, payload, family, (p) => normalizeReport(ADAPTERS[family].translate(p, opts, { buildMetadata }), { fail_on: opts.fail_on, scan_info: raw.metadata?.scan_info }).findings);
+    rebuildWithoutIgnored(t, payload, family, (p) => normalizeReport(ADAPTERS[family].translate(p, opts, { buildMetadata }), { fail_on: opts.fail_on, scan_info: raw.metadata?.scan_info }).findings);
   }
   t.metadata.scan_info.is_blocked = isBlocked(t.policy, findings);
   // scan_family: which translator produced the report (sca · sast · cloud · posture (vm / k8s) · runtime · identity (ad / eid) · easm · appscan · mcp), next to scan_type (the tool)
