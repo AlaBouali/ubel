@@ -32,6 +32,7 @@ import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip,
 
 import { writeCanonical, writeBundle, restoreNative, nativeBaseline } from '../canonical/index.js';
 import { startScan } from '../integrations/minerva/session.js';
+import { clearGate } from '../canonical/ignored.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 const TAG = 'mobile';
@@ -437,6 +438,7 @@ async function writeReports(meta, scan, notes, args) {
 
   // The module's own JSON / HTML are not written: the canonical JSON + HTML are the report (latest.<tag>.* and the zip's report.<tag>.*).
   const canonical = await writeCanonical({ payload, tag: TAG, cli: 'ubel-mobile', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous });
+  clearGate(meta.gate, canonical.verdict);
   await writeBundle({ zipPath, entries: canonical, atomicWrite: atomicWriteFile, cli: 'ubel-mobile' });
   updateLatestReportZip(zipPath, TAG);
   console.log(`[ubel-mobile] Bundle      : ${zipPath}`);

@@ -18,6 +18,7 @@ import { generateHtmlReport, buildReportPayload } from './html_report.js';
 
 import { writeCanonical, writeBundle, nativeBaseline } from '../../canonical/index.js';
 import { startScan } from '../../integrations/minerva/session.js';
+import { stillTrips } from '../../canonical/ignored.js';
 const VALID_SEVERITIES = new Set(Object.keys(SEVERITY_RANK));
 
 class UsageError extends Error {}
@@ -120,7 +121,7 @@ async function runCli(spec, argv = process.argv.slice(2)) {
   if (reporter.suppressed) notes.push(`${reporter.suppressed} further finding(s) were not listed (per-check cap); the first ones of each check are shown.`);
   const options = { ...(prepared.options || {}), ...(args.only.length ? { only: args.only } : {}), ...(args.skip.length ? { skip: args.skip } : {}) };
 
-  await writeReports(spec, reporter, {
+  const { verdict } = await writeReports(spec, reporter, {
     profile: spec.profile, target: prepared.target, notes, options, min_severity: args.minSeverity, hidden_by_filter: hidden,
     generated_at: new Date().toISOString(), tool_version: TOOL_VERSION,
     ...(prepared.meta ? await prepared.meta() : {}),
@@ -132,10 +133,10 @@ async function runCli(spec, argv = process.argv.slice(2)) {
   if (fo.mode === 'none') exitCode = 0;
   else if (fo.mode === 'threshold') {
     const r = SEVERITY_RANK[fo.severity];
-    exitCode = reporter.findings.filter((f) => (SEVERITY_RANK[f.severity] ?? 4) <= r).length > fo.count ? 2 : 0;
+    exitCode = stillTrips(reporter.findings.filter((f) => (SEVERITY_RANK[f.severity] ?? 4) <= r).length, fo.count, verdict) ? 2 : 0;
   } else {
     const r = SEVERITY_RANK[fo.severity];
-    exitCode = reporter.findings.some((f) => (SEVERITY_RANK[f.severity] ?? 4) <= r) ? 2 : 0;
+    exitCode = stillTrips(reporter.findings.filter((f) => (SEVERITY_RANK[f.severity] ?? 4) <= r).length, 0, verdict) ? 2 : 0;
   }
 
   const un = reporter.checks.filter((c) => c.status === 'unassessed');
@@ -212,12 +213,13 @@ async function writeReports(spec, reporter, meta, args, sameTarget) {
 
   // The module's own JSON / HTML are not written: the canonical JSON + HTML are the report (latest.<tag>.* and the zip's report.<tag>.*).
   const entries = [];
-  entries.push(...await writeCanonical({ payload, tag, cli: spec.cli, cwd: workingDir, latestDir, fail_on: args.failOn, atomicWrite: atomicWriteFile, previous: prev }));
+  const canonical = await writeCanonical({ payload, tag, cli: spec.cli, cwd: workingDir, latestDir, fail_on: args.failOn, atomicWrite: atomicWriteFile, previous: prev });
+  entries.push(...canonical);
   await writeBundle({ zipPath, entries, atomicWrite: atomicWriteFile, cli: spec.cli });
   updateLatestReportZip(zipPath, tag);
   console.log(`\n[${spec.cli}] Timestamped bundle : ${zipPath}`);
   console.log(`[${spec.cli}] Latest reports      : ${latestDir}`);
-  return { zipPath, payload };
+  return { zipPath, payload, verdict: canonical.verdict };
 }
 
 export { runCli, UsageError, TOOL_VERSION, COMMON_HELP };

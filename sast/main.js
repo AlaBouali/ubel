@@ -247,6 +247,15 @@ async function collectMetadata(opts) {
   };
 }
 
+// The chunk results as the gate reads them, without the ignored findings. Coverage (failed, unreadable, cut-off chunks) is kept.
+function unignored(results, verdict) {
+  if (!verdict?.fresh) return results;
+  return [
+    ...results.map((r) => ({ ...r, findings: (r.findings || []).filter((f) => f?._parse_error) })),
+    { findings: verdict.remaining.map((f) => f.details) },
+  ];
+}
+
 // ─── Shared report writer: `analyze` ───────────────────────────────────────────
 // Used by BOTH the CLI `analyze` subcommand and the programmatic
 // main({ mode: "analyze", ... }) path. Never calls process.exit — the
@@ -406,7 +415,8 @@ async function writeAnalyzeReports(results, opts) {
     console.warn(`[ubel-sast] SARIF report failed: ${e.message}`);
   }
 
-  bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-sast', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: await loadPreviousSastReport(zipPath, tag) }));
+  const canonical = await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-sast', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: await loadPreviousSastReport(zipPath, tag) });
+  bundleEntries.push(...canonical);
   await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-sast' });
   updateLatestReportZip(zipPath, tag);
 
@@ -418,7 +428,7 @@ async function writeAnalyzeReports(results, opts) {
   // One shared definition (sast_gate.js): the executive summary states the same
   // verdict from the same function, so the report and the exit code always agree.
   const failOn = opts.failOn || 'any';
-  const gate = evaluateSastGate(results, {
+  const gate = evaluateSastGate(unignored(results, canonical.verdict), {
     mode: 'analyze', failOn, verify: opts.verify, taintTrace: opts.taintTrace, scanOptions: meta.scan_options,
   });
   const shouldFail    = gate.shouldFail;
@@ -508,7 +518,8 @@ async function writeMalwareReports(results, opts) {
     console.warn(`[ubel-malware] SARIF report failed: ${e.message}`);
   }
 
-  bundleEntries.push(...await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-mal', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: await loadPreviousSastReport(zipPath, tag) }));
+  const canonical = await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-mal', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: await loadPreviousSastReport(zipPath, tag) });
+  bundleEntries.push(...canonical);
   await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-mal' });
   updateLatestReportZip(zipPath, tag);
 
@@ -559,7 +570,7 @@ async function writeMalwareReports(results, opts) {
   }
 
   const failOn = opts.failOn || 'any';
-  const gate = evaluateSastGate(results, { mode: 'malware', failOn, scanOptions: meta.scan_options });
+  const gate = evaluateSastGate(unignored(results, canonical.verdict), { mode: 'malware', failOn, scanOptions: meta.scan_options });
   const shouldFail = gate.shouldFail;
   const incomplete = gate.triggers.filter(t => COVERAGE_TRIGGER_KEYS.has(t.key));
   if (shouldFail && incomplete.length) {

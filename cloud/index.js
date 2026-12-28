@@ -16,6 +16,7 @@ import { runAzureChecks } from './checks/azure-checks.js';
 
 import { writeCanonical, writeBundle, nativeBaseline } from '../canonical/index.js';
 import { startScan } from '../integrations/minerva/session.js';
+import { stillTrips } from '../canonical/ignored.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 
@@ -258,14 +259,15 @@ async function writeCloudReports(reporter, meta, opts) {
   });
 
   // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.cloud.* and the zip's report.cloud.*).
-  bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: 'ubel-cloud', cwd: workingDir, latestDir, fail_on: opts.failOn, atomicWrite: atomicWriteFile, previous: previousReport }));
+  const canonical = await writeCanonical({ payload: reportPayload, tag, cli: 'ubel-cloud', cwd: workingDir, latestDir, fail_on: opts.failOn, atomicWrite: atomicWriteFile, previous: previousReport });
+  bundleEntries.push(...canonical);
   await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-cloud' });
   updateLatestReportZip(zipPath, tag);
 
   console.log(`\n[ubel-cloud] Timestamped bundle : ${zipPath}`);
   console.log(`[ubel-cloud] Latest reports      : ${latestDir}`);
 
-  return { zipPath };
+  return { zipPath, verdict: canonical.verdict };
 }
 
 async function main() {
@@ -398,7 +400,7 @@ async function main() {
     hidden_by_filter: hiddenByFilter,
   };
 
-  await writeCloudReports(reporter, meta, args);
+  const { verdict } = await writeCloudReports(reporter, meta, args);
 
   let exitCode;
   if (args.failOn.mode === 'none') {
@@ -406,10 +408,10 @@ async function main() {
   } else if (args.failOn.mode === 'threshold') {
     const failRank = SEVERITY_RANK[args.failOn.severity];
     const matchCount = reporter.findings.filter((f) => (SEVERITY_RANK[f.severity] ?? 4) <= failRank).length;
-    exitCode = matchCount > args.failOn.count ? 2 : 0;
+    exitCode = stillTrips(matchCount, args.failOn.count, verdict) ? 2 : 0;
   } else {
     const failRank = SEVERITY_RANK[args.failOn.severity];
-    const shouldFail = reporter.findings.some((f) => (SEVERITY_RANK[f.severity] ?? 4) <= failRank);
+    const shouldFail = stillTrips(reporter.findings.filter((f) => (SEVERITY_RANK[f.severity] ?? 4) <= failRank).length, 0, verdict);
     exitCode = shouldFail ? 2 : 0;
   }
 

@@ -181,14 +181,36 @@ export function buildPayload({ meta, target, apps, findings, dependencies = [], 
   payload.executive_summary = executiveSummary(payload);
   // Coverage: places the scan could not look. A clean list over incomplete coverage must not read as "all clear".
   const gaps = Array.isArray(notes?.gaps) ? [...notes.gaps] : [];
-  const subjectWord = apps.some(isMcpApp) ? 'scan' : binaryOnly ? 'file' : 'package';
   payload.analysis = { complete: gaps.length === 0, gaps };
-  if (gaps.length) {
-    const es = payload.executive_summary;
-    if (es.rating === 'No issues found') { es.rating = 'No issues found (analysis incomplete)'; es.headline = `Nothing was found in the parts of the ${subjectWord} that could be analysed, but some parts could not be.`; }
-    es.paragraphs.push(`Coverage is incomplete: ${gaps.length} part(s) of the ${subjectWord} could not be examined (${gaps.slice(0, 3).join('; ')}${gaps.length > 3 ? '; …' : ''}). Findings there, if any, are not in this report. See the analysis notes.`);
-  }
+  withCoverage(payload.executive_summary, apps, gaps);
   return payload;
+}
+
+// Coverage gaps, said in the executive summary.
+function withCoverage(es, apps, gaps) {
+  if (!gaps.length) return es;
+  const subjectWord = apps.some(isMcpApp) ? 'scan' : apps.length > 0 && apps.every(isNativeApp) ? 'file' : 'package';
+  if (es.rating === 'No issues found') { es.rating = 'No issues found (analysis incomplete)'; es.headline = `Nothing was found in the parts of the ${subjectWord} that could be analysed, but some parts could not be.`; }
+  es.paragraphs.push(`Coverage is incomplete: ${gaps.length} part(s) of the ${subjectWord} could not be examined (${gaps.slice(0, 3).join('; ')}${gaps.length > 3 ? '; …' : ''}). Findings there, if any, are not in this report. See the analysis notes.`);
+  return es;
+}
+
+/** The executive summary of a payload whose finding lists changed after buildPayload() (canonical/ignored.js). Changes `p` in place. */
+export function resummarize(p) {
+  const all = [...(p.vulnerabilities || []), ...(p.secrets || []), ...(p.misconfigurations || [])];
+  const counts = Object.fromEntries(SEVERITIES.map(severity => [severity, 0]));
+  const byMasvs = {};
+  for (const f of all) {
+    counts[f.severity] = (counts[f.severity] || 0) + 1;
+    const k = String(f.masvs || 'Unmapped').replace(/-\d+$/, '');
+    byMasvs[k] = (byMasvs[k] || 0) + 1;
+  }
+  p.summary = {
+    ...p.summary, total: all.length, counts, highest_severity: SEVERITIES.find(s => counts[s] > 0) || 'none', by_masvs: byMasvs,
+    by_category: { vulnerabilities: (p.vulnerabilities || []).length, secrets: (p.secrets || []).length, misconfigurations: (p.misconfigurations || []).length },
+  };
+  p.compliance_summary = { ...summarizeCompliance(all.map(f => f.compliance)), disclaimer: p.compliance_summary?.disclaimer };
+  return withCoverage(executiveSummary(p), p.apps, p.analysis?.gaps || []);
 }
 
 // ── executive summary ──────────────────────────────────────────────────────────────────────────────

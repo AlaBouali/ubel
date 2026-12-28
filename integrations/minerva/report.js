@@ -10,7 +10,7 @@
 //                                               — the baseline the next scan's diffs are made against (see ./baseline.js)
 //   5. POST /api/v1/reports/{id}/complete       verdict + numbers computed here from the canonical report
 //   6. the inventory, as JSONL, to the scan's watchlist, when its key names one (./watchlist.js)
-//   7. an SCA report's findings, as JSONL, to the scan's findings service, when its key names one (./findings.js)
+//   7. the report's findings, as JSONL, to the scan's findings service, when its key names one (./findings.js)
 import os from 'node:os';
 import { isObj } from '../../canonical/common.js';
 import { MinervaClient, MinervaError, MAX_ZIP_BYTES, sha256Hex } from './client.js';
@@ -79,7 +79,7 @@ function blockReasons(canon, violating) {
  * Pushes one report. Resolves `{ ok:true, status }` or `{ ok:false, step, error }`; never throws (a scan must not fail because a console is
  * down), and says nothing about it itself: the caller decides what to print.
  * Before `complete`, a machine's key also replaces the machine's latest zip (best effort: a failure is `latest_error`, the push is still ok).
- * After `complete`, the packages go to the watchlist (best effort: `watchlist`, or `watchlist_error`) and an SCA report's findings go to
+ * After `complete`, the packages go to the watchlist (best effort: `watchlist`, or `watchlist_error`) and the report's findings go to
  * the findings service (best effort: `findings`, or `findings_error`).
  * @param {{zip:Buffer, canon:object, entries?:object[], creds:{domain:string, scheme?:string, token:string, machine_id?:string|null}, client?:MinervaClient}} o
  */

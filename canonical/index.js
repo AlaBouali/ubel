@@ -23,7 +23,8 @@ import * as identity from './adapters/identity.js';
 import { restore as restoreAppscan } from './adapters/appscan.js';
 import { restore as restoreMcp } from './adapters/mcp.js';
 import { buildZip } from '../sca/zip_writer.js';
-import { reportToConsole } from '../integrations/minerva/index.js';
+import { reportToConsole, fetchIgnored } from '../integrations/minerva/index.js';
+import { applyIgnored, summaryWithoutIgnored } from './ignored.js';
 
 export { SCHEMA_VERSION };
 const ADAPTERS = { sca, sast, cloud, posture, runtime, identity, appscan, mcp, easm };
@@ -49,6 +50,7 @@ export function detectFamily(p) {
  * @param {string} [opts.fail_on]  --fail-on of the run, for modules whose payload does not record it (cloud, vm, k8s)
  * @param {Map} [opts.sequences]   component id (purl) → dependency sequences, for SCA payloads whose inventory no longer carries them
  * @param {string} [opts.family]   force an adapter instead of auto-detecting
+ * @param {Map<string,string>} [opts.ignored]  finding_id → reason: the ignored findings, left out of the policy (./ignored.js)
  * @param {{file?:string, report:object}} [opts.previous]  the previous report of the same asset, as the module's loadPreviousReport() returns it.
  *        When given, `diffs.canonical` compares EVERY finding of this report (observations and false positives included) with it by finding_id.
  */
@@ -61,6 +63,11 @@ export function toCanonical(payload, opts = {}) {
   const t = normalizeReport(raw, { fail_on: opts.fail_on, scan_info: raw.metadata?.scan_info });
   const findings = t.findings;
   const inventory = t.inventory;
+  if (opts.ignored?.size) {
+    const applied = applyIgnored(t, payload, family, opts.ignored);
+    opts.onIgnored?.(applied);
+    t.executive_summary = summaryWithoutIgnored(t, payload, family, (p) => normalizeReport(ADAPTERS[family].translate(p, opts, { buildMetadata }), { fail_on: opts.fail_on, scan_info: raw.metadata?.scan_info }).findings);
+  }
   t.metadata.scan_info.is_blocked = isBlocked(t.policy, findings);
   // scan_family: which translator produced the report (sca · sast · cloud · posture (vm / k8s) · runtime · identity (ad / eid) · easm · appscan · mcp), next to scan_type (the tool)
   const si = {};
@@ -204,7 +211,19 @@ export function canonicalFileName(base) { return String(base).replace(/\.json$/,
 export async function writeCanonical({ payload, tag, cli, cwd, latestDir, fail_on, atomicWrite, withHtml = true, log = console.log, sequences, previous }) {
   const entries = [];
   try {
-    const canon = toCanonical(payload, { cwd, cli, live: true, fail_on, sequences, previous });
+    const opts = { cwd, cli, live: true, fail_on, sequences, previous };
+    let canon = toCanonical(payload, opts);
+    // final step: the ignored findings are fetched by the final finding ids, then the report is built again with the policy re-evaluated
+    const ignored = await fetchIgnored(canon.metadata.scan_info.report_id);
+    let applied = null;
+    if (ignored.size) canon = toCanonical(payload, { ...opts, ignored, onIgnored: (r) => { applied = r; } });
+    // for the scanner's exit code: what was ignored, what is left, and the policy's verdict without the ignored findings
+    if (applied) {
+      entries.verdict = {
+        ...applied, allowed: canon.policy.decision.allowed, reason: canon.policy.decision.reason,
+        remaining: canon.findings.filter((f) => !f.is_ignored), ignored: canon.findings.filter((f) => f.is_ignored),
+      };
+    }
     const json = JSON.stringify(canon);
     const write = atomicWrite || ((f, d) => fs.writeFileSync(f, d));
     const jp = path.join(latestDir, `latest.${tag}.json`);

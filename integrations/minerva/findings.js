@@ -1,5 +1,5 @@
 'use strict';
-// integrations/minerva/findings.js — an SCA report's findings → the findings service named in the scan's UBEL-KEY.
+// integrations/minerva/findings.js — a report's findings (every scanner) → the findings service named in the scan's UBEL-KEY.
 // What is sent: one JSONL file (the client's uploadFindings()), one object per finding of the canonical report:
 //   {"finding_id":"…","rule_id":"…","affected_component_id":"pkg:npm/lodash@4.17.20","affected_component_name":"lodash (npm) : 4.17.20",
 //    "affected_component_type":"dependency","severity":"high","confidence":"high","violate_policy":true,"status":"reachable",
@@ -8,15 +8,18 @@
 //   {"component_id":"pkg:npm/lodash@4.17.20","component_name":"lodash (npm) : 4.17.20","component_type":"dependency",
 //    "recommendations":[{"version":"4.17.21","range":"4.17.x","scope":"minor","count":2,"vulnerabilities":["GHSA-…"]}]}
 // The report, organization, asset and machine ids are not sent: the service reads them from the key.
-// `fixes` is the engine's ranked fix versions, for dependency findings only. No prose is sent: the console words the advice (in the
+// `fixes` is the engine's ranked fix versions, for packages / dependencies (a purl or a CPE) only; an empty list otherwise. No prose is sent: the console words the advice (in the
 // reader's language), including all of it for the findings that are not about a dependency (secrets, licenses).
 import { isObj, sha } from '../../canonical/common.js';
 import { openReportId } from '../../sca/report_naming.js';
 import { scanSession } from './session.js';
 
-// SCA dependency scans: sca, os_sca, docker_sca, agent_sca, <editor>_sca. Not firewall, secrets-only or license-only reports.
+// SCA dependency scans: sca, os_sca, docker_sca, agent_sca, <editor>_sca.
 const SCA_TAG_RE = /^(?:[A-Za-z0-9]+_)*sca$/;
-const DEPENDENCY_TYPES = new Set(['sc_vuln', 'sc_infection']);
+// a purl or a CPE (also behind the "<type>:" prefix normalizeReport() gives a colliding id)
+const PACKAGE_ID_RE = /^(?:[a-z_]+:)?(?:pkg|cpe):/i;
+const isPackage = (f, c) => [f.affected_component_id, f.details?.affected_package_id, f.details?.purl, f.details?.cpe, c?.details?.purl, c?.details?.cpe]
+  .some((x) => typeof x === 'string' && PACKAGE_ID_RE.test(x));
 
 function rankedFixes(details) {
   const ranked = isObj(details) && Array.isArray(details.fix_versions_ranked) ? details.fix_versions_ranked : [];
@@ -30,6 +33,7 @@ function rankedFixes(details) {
 
 /** A canonical report's findings as the findings service takes them. */
 export function findingItems(canon) {
+  const components = new Map((Array.isArray(canon?.inventory) ? canon.inventory : []).filter(isObj).map((c) => [c.component_id, c]));
   return (Array.isArray(canon?.findings) ? canon.findings : []).filter(isObj).map((f) => ({
     finding_id: f.finding_id,
     rule_id: f.rule_id,
@@ -42,7 +46,7 @@ export function findingItems(canon) {
     status: f.status,
     type: f.type,
     observation: f.observation === true,
-    fixes: DEPENDENCY_TYPES.has(f.type) ? rankedFixes(f.details) : [],
+    fixes: isPackage(f, components.get(f.affected_component_id)) ? rankedFixes(f.details) : [],
   }));
 }
 
@@ -52,12 +56,19 @@ export function findingItems(canon) {
  */
 export function upgradeItems(canon) {
   return (Array.isArray(canon?.inventory) ? canon.inventory : []).filter(isObj).map((c) => {
-    const fixes = c.details?.suggested_fixes?.fixes;
+    const ignored = new Set((Array.isArray(canon.findings) ? canon.findings : [])
+      .filter((f) => f?.is_ignored === true && f.affected_component_id === c.component_id).map((f) => f.details?.id).filter(Boolean));
+    const fixes = (Array.isArray(c.details?.suggested_fixes?.fixes) ? c.details.suggested_fixes.fixes : []).map((f) => {
+      const all = Array.isArray(f?.vulnerabilities) ? f.vulnerabilities : [];
+      const left = all.filter((v) => !ignored.has(v?.id));
+      if (left.length === all.length) return f;
+      return left.length ? { ...f, vulnerabilities: left, count: left.length } : null;
+    }).filter(Boolean);
     return {
       component_id: c.component_id,
       component_name: c.component_name,
       component_type: c.type,
-      recommendations: (Array.isArray(fixes) ? fixes : []).filter((f) => isObj(f) && f.version).map((f) => ({
+      recommendations: fixes.filter((f) => isObj(f) && f.version).map((f) => ({
         version: String(f.version),
         range: f.range?.label || '',
         scope: f.range?.scope || '',
@@ -69,14 +80,13 @@ export function upgradeItems(canon) {
   }).filter((u) => u.recommendations.length);
 }
 
-/** Whether a report's findings are logged: an SCA scan that looked for vulnerabilities (one that did not would hide the known ones). */
+/** Whether a report's findings are logged: every report, but an SCA scan that did not look for vulnerabilities (it would hide the known ones). */
 export function sendsFindings(scanType, canon) {
-  const si = canon?.metadata?.scan_info || {};
-  return SCA_TAG_RE.test(String(scanType)) && si.scan_family === 'sca' && si.vulnerability_scan !== false;
+  return !(SCA_TAG_RE.test(String(scanType)) && canon?.metadata?.scan_info?.vulnerability_scan === false);
 }
 
 /**
- * Best effort, never throws. Nothing is sent for a report that is not an SCA scan, or when the key names no findings service.
+ * Best effort, never throws. Nothing is sent when the key names no findings service.
  * @returns {Promise<{findings?:{domain:string, count:number, upgrades:number}, findings_error?:string}>}
  */
 export async function sendFindings(client, { reportId, scanType, canon }) {
@@ -89,17 +99,20 @@ export async function sendFindings(client, { reportId, scanType, canon }) {
 }
 
 /**
- * Sets `is_ignored` and `ignoring_reason` on the vulnerabilities of an SCA scan, before the policy is applied. Never throws: when the
- * list cannot be read, nothing is ignored.
+ * The ignored findings of the scan of a report, finding_id → reason. Never throws: when the list cannot be read, nothing is ignored.
+ * @returns {Promise<Map<string,string>>}
  */
-export async function markIgnored(vulnerabilities, { reportTag, assetId }) {
-  if (!SCA_TAG_RE.test(String(reportTag))) return;
-  let ignored = new Map();
+export async function fetchIgnored(reportId) {
   try {
-    const reportId = openReportId(reportTag, assetId);
     const session = scanSession(reportId);
-    if (session) ignored = new Map((await session.client.ignoredFindings(reportId)).map((i) => [i.finding_id, i.reason]));
+    if (session) return new Map((await session.client.ignoredFindings(reportId)).map((i) => [i.finding_id, i.reason]));
   } catch (e) { console.warn(`[ubel] Ignored findings not read: ${e.message}`); }
+  return new Map();
+}
+
+/** Sets `is_ignored` and `ignoring_reason` on the vulnerabilities of a scan of the SCA engine, before the policy is applied. */
+export async function markIgnored(vulnerabilities, { reportTag, assetId }) {
+  const ignored = await fetchIgnored(openReportId(reportTag, assetId));
   for (const v of vulnerabilities) {
     // the finding_id of the canonical report (canonical/adapters/sca.js)
     const id = sha(`${v.id}-${v.ecosystem ?? 'unknown'}-${v.affected_dependency ?? 'unknown'}@${v.affected_dependency_version ?? ''}`);

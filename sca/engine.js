@@ -3222,7 +3222,7 @@ export class UbelEngineInstance {
         ...finalJson.secrets.findings.map(f => f.compliance),
       ]);
 
-      const [allowed, reason] = evaluatePolicy(finalJson);
+      let [allowed, reason] = evaluatePolicy(finalJson);
       finalJson.decision = { allowed, reason, policy_violations: policyViolations };
 
       // ── Executive summary (plain-language overview for non-technical readers) ─
@@ -3384,6 +3384,11 @@ export class UbelEngineInstance {
       // Canonical report (schema 0.2.0): translation of the payload above — written beside the other reports, silent on stdout.
       const scanCli = (this.engine && this.engine !== TOOL_NAME) ? `ubel-${this.engine}` : `ubel-${String(reportTag).replace(/^licenses$/, "license")}`;
       const canonicalEntries = await writeCanonical({ payload: JSON.parse(jsonReportString), tag: reportTag, cli: scanCli, cwd: projectRoot, latestDir, atomicWrite: atomicWriteFile, log: () => {}, sequences: sequencesByComponent, previous: await loadPreviousReport(zipPath, reportTag) });
+      // ignored findings the engine did not mark (secrets, licenses): the canonical step evaluated the policy without them
+      if (canonicalEntries.verdict?.fresh) {
+        ({ allowed, reason } = canonicalEntries.verdict);
+        finalJson.decision = { ...finalJson.decision, allowed, reason };
+      }
       // the zip is built in memory, written to the history folder, and sent to the console when `ubel-console join` saved credentials
       await writeBundle({ zipPath, atomicWrite: atomicWriteFile, cli: scanCli, entries: [
         ...(writeSbom  ? [{ name: reportFileName("report", reportTag, "cdx.json"),   data: sbomString  }] : []),

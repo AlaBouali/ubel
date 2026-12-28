@@ -15,6 +15,7 @@ import { loadPreviousReport } from '../../cloud/lib/previous_report.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId } from '../../sca/report_naming.js';
 
 import { writeCanonical, writeBundle, restoreNative, nativeBaseline } from '../../canonical/index.js';
+import { clearGate } from '../../canonical/ignored.js';
 /** Tool-definition hashes of the previous scan, by server key, for rug-pull detection. */
 export function loadBaseline(workingDir, tag) {
   const map = new Map();
@@ -70,6 +71,7 @@ export async function writeReports({ tag, tool, meta, scan, identity, subject, w
   payload = build(diffReports(nativePrev, payload));
   // The module's own JSON / HTML are not written: the canonical JSON + HTML are the report (latest.<tag>.* and the zip's report.<tag>.*).
   const canonical = await writeCanonical({ payload, tag, cli: tool, cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, log: quiet ? () => {} : console.log, previous });
+  clearGate(meta.gate, canonical.verdict);
   await writeBundle({ zipPath, entries: canonical, atomicWrite: atomicWriteFile, cli: tool, log: quiet ? () => {} : undefined });
   updateLatestReportZip(zipPath, tag);
   if (!quiet) {

@@ -17,6 +17,10 @@ import { extractCveIds, loadPreviousReport } from "../../sca/engine.js";
 import { computeEasmDiffs } from "./diffs.js";
 
 import { writeCanonical, writeBundle } from "../../canonical/index.js";
+import { TYPES } from "../../canonical/common.js";
+
+// what the last report of this process ignored (canonical/index.js writeCanonical): the exit code leaves it out too
+let verdict = null;
 export const SEVERITY_RANK = { infection: -1, critical: 0, high: 1, medium: 2, low: 3, unknown: 4 };
 export const VALID_SEVERITIES = new Set(["critical", "high", "medium", "low", "unknown"]);
 
@@ -92,6 +96,18 @@ function misconfigGateItems(findings) {
  */
 export function failOnExitCode(vulnerabilities, failOn, intel = {}) {
   if (failOn.mode === "none") return 0;
+  if (verdict?.fresh) {
+    // keys whose every finding in the report is ignored
+    const gone = (key) => {
+      const kept = new Set(verdict.remaining.map(key));
+      return new Set(verdict.ignored.map(key).filter((k) => k && !kept.has(k)));
+    };
+    const advisory = (v) => `${v?.id}|${v?.affected_dependency}|${v?.affected_dependency_version}`;
+    const advisories = gone((f) => (f.type === TYPES.SC_VULN || f.type === TYPES.SC_INFECTION ? advisory(f.details) : null));
+    const rules = gone((f) => (f.type === TYPES.MISCONFIG ? f.rule_id : null));
+    vulnerabilities = vulnerabilities.filter((v) => !advisories.has(advisory(v)));
+    intel = { ...intel, misconfigurations: (Array.isArray(intel.misconfigurations) ? intel.misconfigurations : []).filter((m) => !rules.has(m?.id)) };
+  }
   if (intelGateHits(vulnerabilities, intel).length > 0) return 2;
   const gated = [...vulnerabilities, ...misconfigGateItems(intel.misconfigurations)];
   const failRank = SEVERITY_RANK[failOn.severity];
@@ -207,7 +223,9 @@ export async function writeEasmReports(reportPayload, opts, { reportType, cliLab
 
   // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.<tag>.* and the zip's report.<tag>.*).
   // fail_on: the run's --fail-on (parsed), which the payload does not record: the canonical report evaluates the misconfigurations and secrets against it
-  bundleEntries.push(...await writeCanonical({ payload: reportPayload, tag, cli: String(cliLabel).replace(/[\[\]\s]/g, ""), cwd: workingDir, latestDir, fail_on: opts?.failOn, atomicWrite: atomicWriteFile, previous: await loadPreviousReport(zipPath, tag) }));
+  const canonical = await writeCanonical({ payload: reportPayload, tag, cli: String(cliLabel).replace(/[\[\]\s]/g, ""), cwd: workingDir, latestDir, fail_on: opts?.failOn, atomicWrite: atomicWriteFile, previous: await loadPreviousReport(zipPath, tag) });
+  bundleEntries.push(...canonical);
+  verdict = canonical.verdict;
   await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: String(cliLabel).replace(/[\[\]\s]/g, "") });
   updateLatestReportZip(zipPath, tag);
 
