@@ -979,7 +979,7 @@ function openVulnModal(key) {
                 : '<p class="text-xs text-neutral-500 italic">' + NOT_PROVIDED + '</p>';
 
             const modalBody = document.getElementById('modal-body');
-            modalBody.innerHTML = `
+            modalBody.innerHTML = cnIgnoreBanner(v) + `
                 <div class="space-y-6">
                     <div class="flex items-start justify-between gap-4">
                         <div>

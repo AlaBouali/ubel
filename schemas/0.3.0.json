@@ -574,7 +574,8 @@
         },
         "is_ignored": {
           "type": "boolean",
-          "description": "true: the finding is ignored by the policy; false: it is not ignored; null: no policy applies"
+          "default": false,
+          "description": "true: the finding is ignored by the policy; false: it is not ignored, or no policy applies"
         },
         "ignoring_reason": {
           "type": [

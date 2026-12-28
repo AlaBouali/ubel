@@ -107,6 +107,18 @@ function cnGenericModal(kind, badge, title, id, obj) {
   document.body.style.overflow = 'hidden';
 }
 
+// Ignored by the policy or not: the table cell, and the banner at the top of a finding's modal (x is a finding or a vulnerability record).
+function cnIgnoredCell(x) {
+  return x && x.is_ignored === true ? '<span class="text-yellow-400 text-xs font-semibold">Ignored</span>' : '<span class="text-neutral-500 text-xs">Not ignored</span>';
+}
+function cnIgnoreBanner(x) {
+  const ignored = !!x && x.is_ignored === true;
+  return '<div class="cn-ignore-banner rounded-lg border p-3 mb-4 mr-8 ' + (ignored ? 'border-yellow-500/50 bg-yellow-500/10' : 'border-neutral-800 bg-neutral-900') + '">'
+    + '<p class="text-xs font-semibold uppercase tracking-widest ' + (ignored ? 'text-yellow-400' : 'text-neutral-400') + '">' + (ignored ? 'Ignored' : 'Not ignored') + '</p>'
+    + (ignored ? '<p class="text-sm text-neutral-300 mt-1 break-words"><span class="text-neutral-500">Reason: </span>' + cnEsc(x.ignoring_reason || 'No reason given') + '</p>' : '')
+    + '</div>';
+}
+
 // modal for findings whose module has no modal of its own (observations: normal behaviors, passed checks, open ports, licenses, coverage gaps …)
 function cnFindingModal(f) {
   const d = f.details || {};
@@ -147,6 +159,8 @@ function cnOpenFinding(i) {
   let done = false;
   try { done = FAMILY.openFinding(i); } catch (e) { console.error('finding modal failed', e); }
   if (!done) cnFindingModal(CANON.findings[i]);
+  const body = document.getElementById('modal-body');
+  if (body && !body.querySelector('.cn-ignore-banner')) body.insertAdjacentHTML('afterbegin', cnIgnoreBanner(CANON.findings[i]));
 }
 function cnOpenInventory(i) {
   let done = false;
@@ -212,6 +226,7 @@ function cnRenderFindings() {
       + '<td class="px-6 py-4 text-xs text-neutral-400">' + cnEsc(f.confidence || 'high') + '</td>'
       + '<td class="px-6 py-4">' + cnStatusCell(f) + '</td>'
       + '<td class="px-6 py-4">' + cnPolicyCell(f.violate_policy) + '</td>'
+      + '<td class="px-6 py-4">' + cnIgnoredCell(f) + '</td>'
       + '<td class="px-6 py-4 text-right"><button class="text-red-400 hover:text-red-300 text-xs font-semibold">View Details</button></td>';
     tbody.appendChild(tr);
   });
@@ -227,7 +242,7 @@ function cnSetupFindings() {
     + cnSelect('f-conf', 'All Confidence', cnUniq(F.map(function (f) { return f.confidence; })))
     + '<select id="f-status" class="' + CN_SELECT + '"><option value="all">All Statuses</option><option value="reachable">Reachable</option><option value="non reachable">Non reachable</option><option value="false positive">False positive</option></select>'
     + '<select id="f-policy" class="' + CN_SELECT + '"><option value="all">All Policy</option><option value="violate">Violates Policy</option><option value="safe">Policy Safe</option></select>')
-    + cnTable([ 'Title', 'Severity', 'Type', 'Component', 'Confidence', 'Status', 'Policy', 'Action'], 'f-body') + cnPagerHtml('f');
+    + cnTable([ 'Title', 'Severity', 'Type', 'Component', 'Confidence', 'Status', 'Policy', 'Ignored', 'Action'], 'f-body') + cnPagerHtml('f');
   ['f-search'].forEach(function (id) { document.getElementById(id).addEventListener('input', cnFindingsFilterChanged); });
   ['f-sev', 'f-type', 'f-conf', 'f-status', 'f-policy'].forEach(function (id) { document.getElementById(id).addEventListener('change', cnFindingsFilterChanged); });
   cnRenderFindings();

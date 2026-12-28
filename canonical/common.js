@@ -17,7 +17,8 @@ import { getLinux } from '../sca/os_metadata.js';
 // inventory types. Nothing was removed or renamed. (./SCHEMA.md, ../schemas/0.2.0.json). normalizeReport() guarantees it for every family: finding_id /
 // observation on every finding; state, finding_count, parent_component_id on every inventory entry; scopes as { scope_id, type, name, status,
 // details }; policy always { gate, decision, flags, … }.
-export const SCHEMA_VERSION = '0.2.0';
+// 0.3.0: every finding carries is_ignored / ignoring_reason (../schemas/0.3.0.json).
+export const SCHEMA_VERSION = '0.3.0';
 
 const ROOT_PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
 let _pkg = null;
@@ -527,7 +528,6 @@ export function normalizeReport(t, opts = {}) {
     return {
       finding_id,
       rule_id: f.rule_id ?? null,
-      ...(typeof f.is_ignored === 'boolean' ? { is_ignored: f.is_ignored, ignoring_reason: f.ignoring_reason ?? null } : {}),
       title: L(f.title ?? f.rule_id ?? null),
       description: L(f.description ?? descriptionOf(f)),
       remediation: L(f.remediation ?? remediationOf(f)),
@@ -540,6 +540,8 @@ export function normalizeReport(t, opts = {}) {
       status: f.status ?? STATUS.REACHABLE,
       type: f.type,
       observation,
+      is_ignored: f.is_ignored === true,
+      ignoring_reason: f.is_ignored === true ? f.ignoring_reason ?? null : null,
       details: translatable(f.details),   // the module's record; its title / description / remediation, where it has them, are language objects like the top-level ones
     };
   });
