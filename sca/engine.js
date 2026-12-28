@@ -67,6 +67,7 @@ import { time } from "console";
 import { writeCanonical, writeBundle, nativeBaseline } from "../canonical/index.js";
 import { remoteBaseline } from "../integrations/minerva/baseline.js";
 import { startScan } from '../integrations/minerva/session.js';
+import { markIgnored } from '../integrations/minerva/findings.js';
 function safeJsonString(data, maxSizeMb = 100) {
   const json = JSON.stringify(data, null);
   if (json.length > maxSizeMb * 1024 * 1024) {
@@ -2106,6 +2107,12 @@ function tag_vulnerabilities_with_policy_decisions(vulnerabilities, policy) {
   for (const v of vulnerabilities) {
     v.policy_violations = [];
 
+    // Ignored findings are not evaluated against any rule.
+    if (v.is_ignored === true) {
+      v.policy_decision = "allow";
+      continue;
+    }
+
     // With reachable_only on: confirmed unreachable by static analysis → never
     // block on policy. Reachable or unanalysed (no reachability key, or
     // reachable=true) still go through normal policy evaluation. Infections are
@@ -2958,6 +2965,11 @@ export class UbelEngineInstance {
           console.warn(`[!] Reachability analysis failed (${e.message}): reachable_only was NOT applied — all vulnerabilities are evaluated against the policy.`);
           for (const v of vulnerabilities) delete v.reachability;
         }
+      }
+
+      if (vulnerabilities.length > 0 && !(is_script && !save_reports)) {
+        const { asset, reportTag } = identifyReport();
+        await markIgnored(vulnerabilities, { reportTag, assetId: asset.asset_id });
       }
 
       tag_vulnerabilities_with_policy_decisions(vulnerabilities, policy);

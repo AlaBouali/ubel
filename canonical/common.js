@@ -527,6 +527,7 @@ export function normalizeReport(t, opts = {}) {
     return {
       finding_id,
       rule_id: f.rule_id ?? null,
+      ...(typeof f.is_ignored === 'boolean' ? { is_ignored: f.is_ignored, ignoring_reason: f.ignoring_reason ?? null } : {}),
       title: L(f.title ?? f.rule_id ?? null),
       description: L(f.description ?? descriptionOf(f)),
       remediation: L(f.remediation ?? remediationOf(f)),

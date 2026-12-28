@@ -28,7 +28,7 @@ export function translate(p, opts, H) {
 
   for (const v of arr(p.vulnerabilities)) {
     const cid = first(v.affected_package_id, `${v.affected_dependency ?? 'unknown'}@${v.affected_dependency_version ?? ''}`);
-    out.findings.push(mkFinding({
+    const finding = mkFinding({
       rule_id: `${v.id}-${v.ecosystem ?? 'unknown'}-${v.affected_dependency ?? 'unknown'}@${v.affected_dependency_version ?? ''}`,   // advisory-ecosystem-pkgname@version
       finding_id: sha(`${v.id}-${v.ecosystem ?? 'unknown'}-${v.affected_dependency ?? 'unknown'}@${v.affected_dependency_version ?? ''}`),
       title: `${v.id} affecting ${depName(v.affected_dependency, v.ecosystem, v.affected_dependency_version)}`,
@@ -41,7 +41,9 @@ export function translate(p, opts, H) {
       violate_policy: v.is_policy_violation ?? (v.policy_decision != null ? v.policy_decision === 'block' : null),
       type: v.is_infection ? TYPES.SC_INFECTION : TYPES.SC_VULN,
       details: R.deep({ ...v, affected_dependency_sequences: seqFor(v, cid) }),
-    }));
+    });
+    if (typeof v.is_ignored === 'boolean') Object.assign(finding, { is_ignored: v.is_ignored, ignoring_reason: v.ignoring_reason ?? null });
+    out.findings.push(finding);
   }
 
   const secretFiles = new Map();

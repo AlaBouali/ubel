@@ -13,6 +13,7 @@
 //   POST /api/v1/machines/join/{token}          joinMachine()   no API key: the invitation link is the credential; sends the OS username, gets the org id, name and slug
 //   POST <watchlist>/v1/watchlist               updateWatchlist() the packages, to the domain named in the UBEL-KEY, with that key only
 //   POST <findings>/v1/findings                 uploadFindings()  an SCA report's findings, likewise
+//   POST <findings>/v1/ignored/lookup           ignoredFindings() the ignored finding ids of a scan, likewise
 //
 // Starting a scan sends `UBEL-API-KEY` and returns the scan's `UBEL-KEY`, which the upload-url and complete calls send.
 // Redirects are never followed on a call that carries a key: a 3xx is an error that names the Location.
@@ -266,6 +267,27 @@ export class MinervaClient {
    */
   uploadFindings(reportId, items, o) {
     return this.#sendLines(reportId, { claim: 'assigned_findings_domain', apiPath: '/v1/findings', service: 'findings' }, items, o);
+  }
+
+  /**
+   * The ignored findings of a scan, as `{finding_id, reason}`, from the findings service the scan's key names; [] when it names none.
+   * @param {string} reportId
+   * @returns {Promise<{finding_id:string, reason:string}[]>}
+   */
+  async ignoredFindings(reportId) {
+    const key = this.#scanKeys.get(reportId);
+    const said = key ? claims(key) : {};
+    const domain = said.assigned_findings_domain;
+    if (typeof domain !== 'string' || !domain.trim()) return [];
+    const endpoint = 'POST <findings>/v1/ignored/lookup';
+    if (!isValidDomain(domain)) throw new MinervaError(`${endpoint}: the UBEL-KEY names an invalid domain`, { endpoint });
+    const url = `${LOOPBACK_RE.test(domain) ? 'http' : 'https'}://${domain}/v1/ignored/lookup`;
+    const { org_id, asset_id, machine_id = '', scan_type } = said;
+    const r = await retrying((left) => request(url, {
+      method: 'POST', headers: { 'UBEL-KEY': key, 'Content-Type': 'application/json', 'User-Agent': userAgent(), Accept: 'application/json' },
+      body: JSON.stringify({ org_id, asset_id, machine_id, scan_type }), timeoutMs: Math.min(10_000, left), endpoint, fetchImpl: this.fetch,
+    }), { attempts: 2, baseMs: this.retryBaseMs, limitMs: 20_000 });
+    return Array.isArray(r.json?.ignored) ? r.json.ignored : [];
   }
 
   /**

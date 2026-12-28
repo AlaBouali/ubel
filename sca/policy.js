@@ -56,6 +56,8 @@
  * checks above are a no-op for `check`/`install` scans regardless of config.
  *
  * Infections are always blocked regardless of policy.
+ *
+ * Ignored vulnerabilities (is_ignored) are not evaluated by any rule.
  */
 
 const SEVERITY_ORDER = ["low", "medium", "high", "critical"];
@@ -97,7 +99,7 @@ function isUnreachableExempt(v, policy) {
 function reachableSeverityStats(vulns, policy) {
   const buckets = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
   for (const v of vulns) {
-    if (v.is_infection || isUnreachableExempt(v, policy)) continue;
+    if (v.is_infection || (policy.reachable_only === true && isUnreachableExempt(v, policy))) continue;
     const sev = (v.severity || "unknown").toLowerCase();
     buckets[sev in buckets ? sev : "unknown"]++;
   }
@@ -139,8 +141,12 @@ export function evaluatePolicy(report) {
     if (!always) onlyAlways = false;
   };
 
+  const allVulns   = Array.isArray(report.vulnerabilities) ? report.vulnerabilities : [];
+  const vulns      = allVulns.filter(v => v.is_ignored !== true);
+  const hasIgnored = vulns.length !== allVulns.length;
+
   // ── 1. Infections / secrets: always blocked, no policy toggle ─────────────
-  if ((stats.total_infections || 0) > 0) {
+  if (hasIgnored ? vulns.some(v => v.is_infection) : (stats.total_infections || 0) > 0) {
     block("infections detected (always enforced)", true);
   }
   if ((report.secrets?.count || 0) > 0) {
@@ -148,7 +154,6 @@ export function evaluatePolicy(report) {
   }
 
   // ── 1b. Threat intel: CISA KEV, then EPSS ────────────────────────────────
-  const vulns = Array.isArray(report.vulnerabilities) ? report.vulnerabilities : [];
   const idsWith = (reason) => [...new Set(
     vulns.filter(v => Array.isArray(v.policy_reasons) && v.policy_reasons.includes(reason)).map(v => v.id)
   )];
@@ -160,7 +165,7 @@ export function evaluatePolicy(report) {
   // stats.vulnerabilities_stats, which always reports the full, unfiltered totals.
   const reachableOnly  = policy.reachable_only === true;
   const exemptCount    = reachableOnly ? vulns.filter(v => isUnreachableExempt(v, policy)).length : 0;
-  const severityCounts = reachableOnly
+  const severityCounts = reachableOnly || hasIgnored
     ? reachableSeverityStats(vulns, policy)
     : (stats?.vulnerabilities_stats?.severity || {});
   const scopeNote      = reachableOnly ? ", reachable vulnerabilities only" : "";

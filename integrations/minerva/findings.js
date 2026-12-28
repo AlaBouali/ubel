@@ -10,7 +10,9 @@
 // The report, organization, asset and machine ids are not sent: the service reads them from the key.
 // `fixes` is the engine's ranked fix versions, for dependency findings only. No prose is sent: the console words the advice (in the
 // reader's language), including all of it for the findings that are not about a dependency (secrets, licenses).
-import { isObj } from '../../canonical/common.js';
+import { isObj, sha } from '../../canonical/common.js';
+import { openReportId } from '../../sca/report_naming.js';
+import { scanSession } from './session.js';
 
 // SCA dependency scans: sca, os_sca, docker_sca, agent_sca, <editor>_sca. Not firewall, secrets-only or license-only reports.
 const SCA_TAG_RE = /^(?:[A-Za-z0-9]+_)*sca$/;
@@ -84,4 +86,24 @@ export async function sendFindings(client, { reportId, scanType, canon }) {
     const domain = await client.uploadFindings(reportId, [...items, ...upgrades]);
     return domain ? { findings: { domain, count: items.length, upgrades: upgrades.length } } : {};
   } catch (e) { return { findings_error: e.message }; }
+}
+
+/**
+ * Sets `is_ignored` and `ignoring_reason` on the vulnerabilities of an SCA scan, before the policy is applied. Never throws: when the
+ * list cannot be read, nothing is ignored.
+ */
+export async function markIgnored(vulnerabilities, { reportTag, assetId }) {
+  if (!SCA_TAG_RE.test(String(reportTag))) return;
+  let ignored = new Map();
+  try {
+    const reportId = openReportId(reportTag, assetId);
+    const session = scanSession(reportId);
+    if (session) ignored = new Map((await session.client.ignoredFindings(reportId)).map((i) => [i.finding_id, i.reason]));
+  } catch (e) { console.warn(`[ubel] Ignored findings not read: ${e.message}`); }
+  for (const v of vulnerabilities) {
+    // the finding_id of the canonical report (canonical/adapters/sca.js)
+    const id = sha(`${v.id}-${v.ecosystem ?? 'unknown'}-${v.affected_dependency ?? 'unknown'}@${v.affected_dependency_version ?? ''}`);
+    v.is_ignored = ignored.has(id);
+    v.ignoring_reason = ignored.get(id) ?? null;
+  }
 }
