@@ -953,6 +953,40 @@
             },
             "violating_policy": {
               "$ref": "#/$defs/count"
+            },
+            "ignored": {
+              "type": "object",
+              "description": "the ignored findings (finding.is_ignored); the other counts include them too",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "by_severity",
+                "by_kev",
+                "by_type"
+              ],
+              "properties": {
+                "total": {
+                  "$ref": "#/$defs/count"
+                },
+                "by_severity": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/count"
+                  }
+                },
+                "by_kev": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/count"
+                  }
+                },
+                "by_type": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/count"
+                  }
+                }
+              }
             }
           }
         },

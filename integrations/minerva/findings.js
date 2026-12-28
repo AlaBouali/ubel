@@ -3,12 +3,12 @@
 // What is sent: one JSONL file (the client's uploadFindings()), one object per finding of the canonical report:
 //   {"finding_id":"…","rule_id":"…","affected_component_id":"pkg:npm/lodash@4.17.20","affected_component_name":"lodash (npm) : 4.17.20",
 //    "affected_component_type":"dependency","severity":"high","confidence":"high","violate_policy":true,"status":"reachable",
-//    "type":"sc_vuln","observation":false,"fixes":[{"version":"4.17.21","recommended":true,"compatibility_level":"high"}]}
+//    "type":"sc_vuln","observation":false,"is_ignored":false,"ignoring_reason":null,"fixes":[{"version":"4.17.21","recommended":true,"compatibility_level":"high"}]}
 // then one per package or dependency the engine recommends versions for (its `suggested_fixes`; a line with `recommendations`):
 //   {"component_id":"pkg:npm/lodash@4.17.20","component_name":"lodash (npm) : 4.17.20","component_type":"dependency",
 //    "recommendations":[{"version":"4.17.21","range":"4.17.x","scope":"minor","count":2,"vulnerabilities":["GHSA-…"]}]}
 // The report, organization, asset and machine ids are not sent: the service reads them from the key.
-// `fixes` is the engine's ranked fix versions, for packages / dependencies (a purl or a CPE) only; an empty list otherwise. No prose is sent: the console words the advice (in the
+// `fixes` is the engine's ranked fix versions, for packages / dependencies (a purl or a CPE) only; an empty list otherwise. No prose is sent apart from `ignoring_reason`: the console words the advice (in the
 // reader's language), including all of it for the findings that are not about a dependency (secrets, licenses).
 import { isObj, sha } from '../../canonical/common.js';
 import { openReportId } from '../../sca/report_naming.js';
@@ -46,6 +46,8 @@ export function findingItems(canon) {
     status: f.status,
     type: f.type,
     observation: f.observation === true,
+    is_ignored: f.is_ignored === true,
+    ignoring_reason: f.is_ignored === true ? f.ignoring_reason ?? null : null,
     fixes: isPackage(f, components.get(f.affected_component_id)) ? rankedFixes(f.details) : [],
   }));
 }

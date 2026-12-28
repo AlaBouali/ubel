@@ -186,7 +186,7 @@ function cnRenderDashboard() {
   statusEl.textContent = blocked ? 'Status: Blocked' : (dec || violating === 0 ? 'Status: Allowed' : 'Status');
   statusEl.className = 'px-3 py-1 rounded-full text-xs font-medium uppercase tracking-wider ' + (blocked ? 'bg-red-500/20 text-red-400 border border-red-500/50' : 'bg-green-500/20 text-green-400 border border-green-500/50');
   document.getElementById('decision-reason').textContent = (dec && dec.reason) || (violating ? violating + ' finding(s) violate the policy.' : 'No finding violates the policy.');
-  const rows = [['Scan type', si.scan_type], ['Scope', si.scan_scope], ['Status', si.status], ['Findings violating policy', violating], ['Inventory components', is.total || 0]];
+  const rows = [['Scan type', si.scan_type], ['Scope', si.scan_scope], ['Status', si.status], ['Findings violating policy', violating], ['Ignored findings', (fs.ignored || {}).total || 0], ['Inventory components', is.total || 0]];
   document.getElementById('dash-facts').innerHTML = rows.map(function (r) { return '<tr><td class="pr-2 text-neutral-500">' + cnEsc(r[0]) + '</td><td>' + cnEsc(r[1] == null ? '—' : r[1]) + '</td></tr>'; }).join('');
   new Chart(document.getElementById('severityChart').getContext('2d'), {
     type: 'bar',
@@ -358,6 +358,8 @@ function cnRenderStats() {
   const card = function (title, canvas, inner, note) { return '<div class="glass p-6 rounded-xl space-y-6"><h3 class="text-sm font-semibold uppercase tracking-widest text-neutral-400">' + title + '</h3>' + (canvas ? '<div class="h-48"><canvas id="' + canvas + '"></canvas></div>' : '') + '<div class="space-y-2">' + inner + '</div>' + (note ? '<p class="text-[10px] text-neutral-500 leading-relaxed">' + note + '</p>' : '') + '</div>'; };
   const sum = function (o) { return Object.keys(o || {}).reduce(function (n, k) { return n + (o[k] || 0); }, 0); };
   const kevNote = sum(fs.by_kev) ? 'Advisories only: findings that are not an advisory on a third-party component have no KEV status.' : 'No advisory on a third-party component in this report, so there is no KEV status to count.';
+  const ig = fs.ignored || {}, igTypes = {};
+  Object.keys(ig.by_type || {}).forEach(function (k) { if (ig.by_type[k]) igTypes[k] = ig.by_type[k]; });
   const sec = document.getElementById('section-stats');
   let html = '<h3 class="text-xs font-semibold uppercase tracking-widest text-neutral-500">Findings</h3>'
     + '<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">'
@@ -368,6 +370,7 @@ function cnRenderStats() {
     + card('Known exploited (KEV)', 'cnKevChart', cnCountRows(fs.by_kev, 'kev'), kevNote)
     + card('Confidence', 'cnConfChart', cnCountRows(fs.by_confidence, 'confidence', true))
     + card('Finding categories', 'cnTypeChart', cnCountRows(fs.by_type, 'type', true))
+    + card('Ignored', 'cnIgnoredChart', cnRow('Ignored findings', ig.total || 0) + cnCountRows(ig.by_severity, 'severity') + cnRow(CN_ROW_LABELS.kev, (ig.by_kev || {}).kev || 0) + cnCountRows(igTypes, 'type', true), 'Ignored findings are also included in the other finding counts.')
     + '</div>'
     + '<h3 class="text-xs font-semibold uppercase tracking-widest text-neutral-500">Inventory</h3>'
     + '<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">'
@@ -388,6 +391,7 @@ function cnRenderStats() {
   cnCountChart('cnKevChart', fs.by_kev, 'kev');
   cnCountChart('cnConfChart', fs.by_confidence, 'confidence', true);
   cnCountChart('cnTypeChart', fs.by_type, 'type', true);
+  cnCountChart('cnIgnoredChart', ig.by_severity, 'severity');
   cnCountChart('cnInvStatusChart', is.by_status, 'state');
   cnCountChart('cnInvPolicyChart', is.by_policy, 'policy');
   cnCountChart('cnInvTypeChart', is.by_type, 'type', true);

@@ -92,12 +92,13 @@ export function buildExecutiveSummary(report) {
   const risk = overallRisk(sev, riskTotal, cov.not_assessed || 0);
   const subject = (report.target && report.target.subject) || (noun === 'cluster' ? 'Kubernetes cluster' : 'Virtual machine');
   const incomplete = cov.status === 'partial';
-  const summary = riskTotal
+  const checksSummary = riskTotal
     ? `${plural(riskTotal, 'issue was', 'issues were')} found on this ${noun}, of which ${seriousTotal} ${seriousTotal === 1 ? 'is' : 'are'} critical or high. ` +
       `${cov.evaluated ? `${cov.passed} of ${cov.evaluated} evaluated checks passed.` : ''}${incomplete ? ` ${plural(cov.not_assessed, 'check could', 'checks could')} not be evaluated, so the picture is incomplete.` : ''}`
     : (incomplete
       ? `No issues were found in the ${cov.evaluated || 0} checks that could be evaluated, but ${plural(cov.not_assessed, 'check could', 'checks could')} not be assessed. This is not evidence that the ${noun} is clean.`
       : `No issues were found in the ${cov.evaluated || 0} checks evaluated on this ${noun}.`);
+  const summary = checksSummary + (cov.ignored ? ` ${plural(cov.ignored, 'check has', 'checks have')} only ignored findings.` : '');
 
   // ── actions ───────────────────────────────────────────────────────────────
   const actions = issues.slice(0, 8).map((e, i) => {
@@ -138,12 +139,12 @@ export function buildExecutiveSummary(report) {
     const own = riskFindings.filter((f) => f.area === a);
     const ownSev = { critical: 0, high: 0, medium: 0, low: 0 };
     for (const f of own) ownSev[sevKey(f.severity)]++;
-    const evald = (c.pass || 0) + (c.fail || 0);
+    const evald = (c.pass || 0) + (c.fail || 0) + (c.ignored || 0);
     const status = c.unassessed ? (evald ? 'partial' : 'skipped') : 'scanned';
     const w = evald ? (worstOf(ownSev) || 'none') : null;
     return {
       name: areaLabel(a), status, status_label: status === 'scanned' ? 'Evaluated' : (status === 'partial' ? 'Incomplete' : (c.na && !c.unassessed ? 'Not applicable' : 'Not assessed')),
-      scope: `${evald} evaluated, ${c.na || 0} n/a${c.unassessed ? `, ${c.unassessed} not assessed` : ''}`, reason: null,
+      scope: `${evald} evaluated${c.ignored ? ` (${c.ignored} ignored)` : ''}, ${c.na || 0} n/a${c.unassessed ? `, ${c.unassessed} not assessed` : ''}`, reason: null,
       issues: evald ? own.length : null, worst_severity: w, worst_severity_label: w === 'none' ? 'None found' : (w ? SEV_LABEL[w] : null),
     };
   });
@@ -206,6 +207,7 @@ export function buildExecutiveSummary(report) {
       limitations: [
         ...(P.limitations || []),
         'Check outcomes are reported as passed, failed, not applicable or not assessed. "Not assessed" means the check applies but could not be evaluated (for example permission denied); it is never counted as a pass.',
+        ...(cov.ignored ? ['"Ignored" is a failed check whose findings are all ignored: it counts as evaluated, but as neither passed nor failed.'] : []),
         'Compliance references are best-effort guidance, not a certified assessment.',
         ...(opts.min_severity && opts.min_severity !== 'info' ? [`Findings below ${opts.min_severity} severity were hidden by --min-severity.`] : []),
       ],

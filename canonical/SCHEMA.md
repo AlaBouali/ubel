@@ -126,6 +126,9 @@ These are kept as each module writes them, and their shape differs per family. S
 * `compliance_summary`, `executive_summary`.
 * `stats.source`, and the optional `stats` blocks: `coverage`, `compliance_posture` (vm / k8s / repo / ad / eid / runtime), `runtime_summary`,
   `findings_summary` (SCA), `notes` (app scans). `stats.findings` and `stats.inventory` are uniform.
+  `stats.findings.ignored` (`{ total, by_severity, by_kev, by_type }`) counts the ignored findings; the other counts include them too.
+* A check of `policy.checks` has the status `ignored` when it failed and all its findings are ignored. `stats.coverage` and
+  `stats.compliance_posture` count it under `ignored`, not `passed` or `failed`; it stays in the evaluated total.
 * `policy` keys after `gate` / `decision` / `flags`: `profile` and `checks` (vm / k8s / repo / ad / eid / runtime), `engine` (SAST), `targets` and
   `allow_private` (EASM), `limits` and `analysis` (app scans). `flags` is always an object, but its keys are the run's own options.
 * The values of `scan_info.scan_type` / `scan_scope`, inventory `status`, and finding `rule_id`: they are the module's own words.

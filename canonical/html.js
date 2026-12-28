@@ -71,7 +71,7 @@ async function executiveSection(canon, family) {
 
 // A canonical file written before the unified counts (./counts.js) holds only some of them: the Dashboard and the Stats tab render
 // stats.findings / stats.inventory as they are, so such a file gets them computed here, from its own findings and inventory.
-const hasUnifiedCounts = (c) => !!(c?.stats?.findings?.by_policy && c?.stats?.findings?.by_kev && c?.stats?.inventory?.by_policy);
+const hasUnifiedCounts = (c) => !!(c?.stats?.findings?.by_policy && c?.stats?.findings?.by_kev && c?.stats?.findings?.ignored && c?.stats?.inventory?.by_policy);
 
 // Files written before diffs and threat_intel moved to the root carry them under stats: the clients read the root only.
 function moveToRoot(c) {

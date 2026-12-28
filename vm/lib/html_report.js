@@ -61,20 +61,21 @@ function buildStats(findings) {
 
 /** Outcome counts of the check catalogue: how much of the baseline was actually evaluated. */
 function buildCoverage(checks, notes) {
-  const c = { pass: 0, fail: 0, na: 0, unassessed: 0 };
+  const c = { pass: 0, fail: 0, na: 0, unassessed: 0, ignored: 0 };
   const byArea = {};
   for (const k of checks) {
     c[k.status] = (c[k.status] || 0) + 1;
-    const a = (byArea[k.area] = byArea[k.area] || { pass: 0, fail: 0, na: 0, unassessed: 0 });
+    const a = (byArea[k.area] = byArea[k.area] || { pass: 0, fail: 0, na: 0, unassessed: 0, ignored: 0 });
     a[k.status] = (a[k.status] || 0) + 1;
   }
-  const evaluated = c.pass + c.fail;
+  const evaluated = c.pass + c.fail + c.ignored;   // ignored (canonical/ignored.js): evaluated, neither passed nor failed
   return {
     status: c.unassessed ? 'partial' : 'complete',
     checks_total: checks.length,
     evaluated,
     passed: c.pass,
     failed: c.fail,
+    ignored: c.ignored,
     not_applicable: c.na,
     not_assessed: c.unassessed,
     pass_rate: evaluated ? Math.round((c.pass / evaluated) * 1000) / 10 : null,
@@ -92,12 +93,13 @@ function buildCompliancePosture(checks) {
   const m = new Map();
   for (const k of checks) {
     for (const id of k.frameworks || []) {
-      if (!m.has(id)) m.set(id, { id, name: (FRAMEWORKS[id] || {}).name || id, version: (FRAMEWORKS[id] || {}).version ?? null, checks: 0, passed: 0, failed: 0, not_assessed: 0 });
+      if (!m.has(id)) m.set(id, { id, name: (FRAMEWORKS[id] || {}).name || id, version: (FRAMEWORKS[id] || {}).version ?? null, checks: 0, passed: 0, failed: 0, ignored: 0, not_assessed: 0 });
       const e = m.get(id);
       if (k.status === 'na') continue;
       e.checks++;
       if (k.status === 'pass') e.passed++;
       else if (k.status === 'fail') e.failed++;
+      else if (k.status === 'ignored') e.ignored++;
       else e.not_assessed++;
     }
   }

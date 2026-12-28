@@ -17,6 +17,7 @@
 //     by_confidence  high · medium · low · unknown
 //     reachable_actionable   reachable findings that are not informational: the "Reachable / Exploitable" figure of the Dashboard
 //     violating_policy       = by_policy.violates_policy (kept: older consumers read this name)
+//     ignored        the findings marked is_ignored: total · by_severity · by_kev · by_type. They are also in every count above.
 //   stats.inventory
 //     total
 //     by_state       affected · infected · clean · partial · not_assessed · filtered · present   (inventory.state: the same words for every family)
@@ -119,6 +120,7 @@ export function buildCounts(findings, inventory) {
     by_severity: zero(SEVERITIES), by_status: zero(FINDING_STATUSES), by_verification: zero(VERIFICATION), by_policy: zero(POLICY),
     by_kev: zero(KEV), by_type: zero(ACTIVE_FINDING_TYPES), by_confidence: zero(CONFIDENCES),
   };
+  const ignored = { total: 0, by_severity: zero(SEVERITIES), by_kev: zero(KEV), by_type: zero(ACTIVE_FINDING_TYPES) };
   let reachableActionable = 0;
   for (const f of F) {
     const sv = severityKey(f.severity);
@@ -128,6 +130,12 @@ export function buildCounts(findings, inventory) {
     bump(fc.by_policy, policyKey(f.violate_policy));
     const kv = kevKey(f); if (kv) bump(fc.by_kev, kv);
     bump(fc.by_type, f.type ?? 'unknown');
+    if (f.is_ignored === true) {
+      ignored.total++;
+      bump(ignored.by_severity, sv);
+      if (kv) bump(ignored.by_kev, kv);
+      bump(ignored.by_type, f.type ?? 'unknown');
+    }
     bump(fc.by_confidence, f.confidence == null || f.confidence === '' ? 'unknown' : String(f.confidence).toLowerCase());
     if ((f.status ?? STATUS.REACHABLE) === STATUS.REACHABLE && sv !== 'info') reachableActionable++;   // informational findings (normal behaviors, passed checks) are not alarms
   }
@@ -141,7 +149,7 @@ export function buildCounts(findings, inventory) {
   }
 
   return {
-    findings: { total: F.length, ...fc, reachable_actionable: reachableActionable, violating_policy: fc.by_policy.violates_policy },
+    findings: { total: F.length, ...fc, reachable_actionable: reachableActionable, violating_policy: fc.by_policy.violates_policy, ignored },
     inventory: { total: I.length, ...ic, violating_policy: ic.by_policy.violates_policy },
   };
 }

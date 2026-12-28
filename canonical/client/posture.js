@@ -533,6 +533,7 @@ function postureBar(e) {
   return '<div class="flex h-1.5 rounded-full overflow-hidden bg-neutral-800">' +
     '<div style="width:' + w(e.passed) + ';background:#4ade80"></div>' +
     '<div style="width:' + w(e.failed) + ';background:#ef4444"></div>' +
+    '<div style="width:' + w(e.ignored || 0) + ';background:#facc15"></div>' +
     '<div style="width:' + w(e.not_assessed) + ';background:#fb923c"></div></div>';
 }
 
@@ -542,7 +543,7 @@ function renderCompliancePosture() {
   if (!el || !fws.length) return;
   el.innerHTML =
     '<h3 class="text-sm font-semibold uppercase tracking-widest text-neutral-400">Check posture by framework</h3>' +
-    '<p class="text-[11px] text-neutral-500">Of the evaluated checks that map to each framework, how many passed. Green = passed, red = failed, orange = could not be assessed.</p>' +
+    '<p class="text-[11px] text-neutral-500">Of the evaluated checks that map to each framework, how many passed. Green = passed, red = failed, yellow = ignored, orange = could not be assessed.</p>' +
     '<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">' +
     fws.map(function (e) {
       return '<div class="glass p-4 rounded-xl space-y-2"><div class="flex justify-between gap-3"><div><p class="text-sm font-semibold">' + escH(e.name) + '</p>' +

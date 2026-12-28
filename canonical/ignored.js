@@ -10,6 +10,10 @@ import { buildExecutiveSummary as postureSummary } from '../vm/lib/executive_sum
 import { buildExecutiveSummary as cloudSummary } from '../cloud/lib/executive_summary.js';
 import { buildExecutiveSummary as easmSummary } from '../easm/lib/executive_summary.js';
 import { resummarize as appSummary } from '../mobile/lib/report.js';
+import { buildCoverage, buildCompliancePosture } from '../vm/lib/html_report.js';
+
+// the families whose payload holds a check catalogue (`checks`, `coverage`, `compliance_posture`)
+const CHECK_FAMILIES = new Set(['posture', 'runtime', 'identity']);
 
 /**
  * Changes `t` (what normalizeReport() returned: final finding ids) in place. `payload` is never modified.
@@ -186,6 +190,24 @@ function easmAdjust(q, t) {
   dropIgnoredFixes(q.inventory, gone);
 }
 
+// A failed check whose findings are ALL ignored is neither passed nor failed but `ignored`. It stays in the evaluated total, so ignoring never
+// raises the pass rate. A check with findings that are not listed (per-check cap, --min-severity) stays failed.
+function ignoreChecks(t, q, payload) {
+  const perCheck = (list) => arr(list).reduce((m, f) => m.set(f.check, (m.get(f.check) || 0) + 1), new Map());
+  const all = perCheck(payload.findings), left = perCheck(q.findings);
+  const gone = new Set(arr(q.checks).filter((k) => {
+    const n = all.get(k.check) || 0;
+    return k.status === 'fail' && n > 0 && !left.has(k.check) && !k.suppressed && n >= (k.findings || 0);
+  }).map((k) => k.check));
+  if (!gone.size) return;
+  const mark = (list) => arr(list).map((k) => (gone.has(k.check) ? { ...k, status: 'ignored' } : k));
+  q.checks = mark(q.checks);
+  q.coverage = { ...q.coverage, ...buildCoverage(q.checks, q.coverage?.notes), status: q.coverage?.status };
+  q.compliance_posture = buildCompliancePosture(q.checks);
+  t.policy.checks = mark(t.policy.checks);
+  t.stats_extra = { ...t.stats_extra, coverage: q.coverage, compliance_posture: q.compliance_posture };
+}
+
 // The module's own `compliance_summary` over what is left, counted over the same lists the module counts it over. Its disclaimer is kept.
 function recountCompliance(q, family) {
   if (family === 'sast') {
@@ -238,6 +260,7 @@ export function rebuildWithoutIgnored(t, payload, family, translate) {
     q = payloadWithoutIgnored(t, payload, translate);
     if (family === 'sca') scaAdjust(q, t);
     else if (family === 'easm') easmAdjust(q, t);
+    else if (CHECK_FAMILIES.has(family)) ignoreChecks(t, q, payload);
     // before the summary: the vm / k8s and EASM summaries read the figures from the payload
     const compliance = recountCompliance(q, family);
     if (compliance && t.compliance_summary != null) t.compliance_summary = compliance;

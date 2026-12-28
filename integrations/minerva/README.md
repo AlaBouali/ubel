@@ -55,7 +55,7 @@ The findings of an SCA report (`sca`, `os_sca`, `docker_sca`, `agent_sca`, `<edi
 One JSON object per line. One line per finding:
 
 ```json
-{"finding_id":"…","rule_id":"…","affected_component_id":"pkg:npm/lodash@4.17.20","affected_component_name":"lodash (npm) : 4.17.20","affected_component_type":"dependency","severity":"high","confidence":"high","violate_policy":true,"status":"reachable","type":"sc_vuln","observation":false,"fixes":[{"version":"4.17.21","recommended":true,"compatibility_level":"high"}]}
+{"finding_id":"…","rule_id":"…","affected_component_id":"pkg:npm/lodash@4.17.20","affected_component_name":"lodash (npm) : 4.17.20","affected_component_type":"dependency","severity":"high","confidence":"high","violate_policy":true,"status":"reachable","type":"sc_vuln","observation":false,"is_ignored":false,"ignoring_reason":null,"fixes":[{"version":"4.17.21","recommended":true,"compatibility_level":"high"}]}
 ```
 
 Then one line per package or dependency with recommended versions (the engine's `suggested_fixes`):
@@ -66,6 +66,6 @@ Then one line per package or dependency with recommended versions (the engine's 
 
 The engine plans upgrades for policy-violating findings only, so `count` and `vulnerabilities` are about those.
 
-The fields are those of the canonical report (`canonical/SCHEMA.md`). `fixes` is the advisory's ranked fix versions (`fix_versions_ranked`), for `sc_vuln` and `sc_infection` findings; it is empty for the others (secrets, licenses). No prose is sent: the console words the advice in the reader's language. The report, organization, asset and machine ids come from the key.
+The fields are those of the canonical report (`canonical/SCHEMA.md`). `fixes` is the advisory's ranked fix versions (`fix_versions_ranked`), for `sc_vuln` and `sc_infection` findings; it is empty for the others (secrets, licenses). `is_ignored` is `true` for a finding on the ignore list: it is still sent, with its `fixes` and `violate_policy: false`. `ignoring_reason` is the reason given on the ignore list, `null` for a finding that is not ignored. No prose is sent apart from `ignoring_reason`: the console words the advice in the reader's language. The report, organization, asset and machine ids come from the key.
 
 If the console is unreachable or refuses a report, the scanner prints a warning and carries on: reports are always saved locally and the exit code does not change.
