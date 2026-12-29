@@ -68,4 +68,12 @@ The engine plans upgrades for policy-violating findings only, so `count` and `vu
 
 The fields are those of the canonical report (`canonical/SCHEMA.md`). `fixes` is the advisory's ranked fix versions (`fix_versions_ranked`), for `sc_vuln` and `sc_infection` findings; it is empty for the others (secrets, licenses). `is_ignored` is `true` for a finding on the ignore list: it is still sent, with its `fixes` and `violate_policy: false`. `ignoring_reason` is the reason given on the ignore list, `null` for a finding that is not ignored. No prose is sent apart from `ignoring_reason`: the console words the advice in the reader's language. The report, organization, asset and machine ids come from the key.
 
+After the findings, a second JSONL file goes to the same service (`POST /v1/finding-states`): one line per finding, saying how it compares with the previous report.
+
+```json
+{"report_id":"…","asset_id":"…","org_id":"…","machine_id":"…","finding_id":"…","rule_id":"GHSA-…-npm-lodash@4.17.20","affected_component_id":"pkg:npm/lodash@4.17.20","affected_component_name":"lodash (npm) : 4.17.20","affected_component_type":"dependency","severity":"high","finding_state":"new"}
+```
+
+`finding_state` is read from the canonical report's `diffs.canonical`: `new`, `unchanged` (its `existing`) or `fixed`. A first scan marks every finding `new`. A partial scan sends no `fixed` line. The four ids are the ones of the `UBEL-KEY`.
+
 If the console is unreachable or refuses a report, the scanner prints a warning and carries on: reports are always saved locally and the exit code does not change.

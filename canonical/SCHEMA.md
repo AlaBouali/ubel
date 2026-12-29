@@ -190,5 +190,5 @@ in the newer = new, only in the older = fixed. The same works for `component_id`
 positives included, whatever the severity): `{ basis: "finding_id", previous: { report_id, generated_at, bundle }, counts, new: [], existing: [], fixed: [] }`.
 `new` + `existing` is always exactly `findings.length` (the Findings tab's count), and `counts.by_severity[<level>]` holds `{ new, existing, fixed }`
 for each level (`infection` for `sc_infection` findings), so a dashboard can read the numbers without walking the lists. Each entry is
-`{ finding_id, rule_id, title, severity, type, status, observation, affected_component_name }` (`title` is a language object, like a finding's); `fixed` entries come from the previous report.
+`{ finding_id, rule_id, title, severity, type, status, observation, affected_component_id, affected_component_name, affected_component_type }` (`title` is a language object, like a finding's); `fixed` entries come from the previous report.
 It is absent when there is no previous report of the same asset. The Diffs tab draws its severity cards from it.

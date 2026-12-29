@@ -14,4 +14,4 @@ export { reportToConsole, pushReport, buildCompletePayload, canonicalFromEntries
 export { startScan, endScan } from './session.js';
 export { remoteBaseline, forgetLatest } from './baseline.js';
 export { sendToWatchlist, syncRepoWatchlist, syncMachineWatchlist, watchlistItems } from './watchlist.js';
-export { sendFindings, findingItems, upgradeItems, fetchIgnored } from './findings.js';
+export { sendFindings, findingItems, findingStates, upgradeItems, fetchIgnored } from './findings.js';

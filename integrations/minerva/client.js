@@ -13,6 +13,7 @@
 //   POST /api/v1/machines/join/{token}          joinMachine()   no API key: the invitation link is the credential; sends the OS username, gets the org id, name and slug
 //   POST <watchlist>/v1/watchlist               updateWatchlist() the packages, to the domain named in the UBEL-KEY, with that key only
 //   POST <findings>/v1/findings                 uploadFindings()  an SCA report's findings, likewise
+//   POST <findings>/v1/finding-states           uploadFindingStates() each finding's state (new / fixed / unchanged), likewise
 //   POST <findings>/v1/ignored/lookup           ignoredFindings() the ignored finding ids of a scan, likewise
 //
 // Starting a scan sends `UBEL-API-KEY` and returns the scan's `UBEL-KEY`, which the upload-url and complete calls send.
@@ -267,6 +268,20 @@ export class MinervaClient {
    */
   uploadFindings(reportId, items, o) {
     return this.#sendLines(reportId, { claim: 'assigned_findings_domain', apiPath: '/v1/findings', service: 'findings' }, items, o);
+  }
+
+  /**
+   * Sends the state of each finding of a report (./findings.js findingStates()), as a JSONL file, to the same findings service, after
+   * uploadFindings(). Every line also carries the report, asset, organization and machine ids of the scan's key: the service refuses others.
+   * @param {string} reportId
+   * @param {{finding_id:string, rule_id:string, affected_component_id:string, affected_component_name:string, affected_component_type:string, severity:string, finding_state:'new'|'fixed'|'unchanged'}[]} items
+   * @returns {Promise<string|null>} the domain it went to; null when the key gives none
+   */
+  uploadFindingStates(reportId, items, o) {
+    const key = this.#scanKeys.get(reportId);
+    const { asset_id, org_id, machine_id = '' } = key ? claims(key) : {};
+    const lines = items.map((item) => ({ report_id: reportId, asset_id, org_id, machine_id, ...item }));
+    return this.#sendLines(reportId, { claim: 'assigned_findings_domain', apiPath: '/v1/finding-states', service: 'findings' }, lines, o);
   }
 
   /**

@@ -133,7 +133,9 @@ const diffEntry = (f) => ({
   type: f.type ?? null,
   status: f.status ?? null,
   observation: !!(f.observation || (f.details && f.details.observation === true)),
+  affected_component_id: f.affected_component_id ?? null,
   affected_component_name: f.affected_component_name ?? null,
+  affected_component_type: f.affected_component_type ?? null,
 });
 
 const SEV_KEYS = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];

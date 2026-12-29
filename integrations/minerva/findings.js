@@ -82,21 +82,53 @@ export function upgradeItems(canon) {
   }).filter((u) => u.recommendations.length);
 }
 
+/**
+ * The state of every finding against the previous report, read from the canonical report: `diffs.canonical` new → "new", existing →
+ * "unchanged", fixed → "fixed". A first scan has no `diffs.canonical`: every finding is "new". A partial scan marks nothing "fixed":
+ * what it could not look at is missing from it too.
+ */
+export function findingStates(canon) {
+  const diff = canon?.diffs?.canonical;
+  const existing = new Set((diff?.existing ?? []).map((e) => e.finding_id));
+  const fixed = canon?.metadata?.scan_info?.status === 'partial' ? [] : diff?.fixed ?? [];
+  const mark = (f, finding_state) => ({
+    finding_id: f.finding_id,
+    rule_id: f.rule_id ?? '',
+    affected_component_id: f.affected_component_id,
+    affected_component_name: f.affected_component_name ?? '',
+    affected_component_type: f.affected_component_type ?? '',
+    severity: f.severity,
+    finding_state,
+  });
+  return [
+    ...(Array.isArray(canon?.findings) ? canon.findings : []).filter(isObj)
+      .map((f) => mark(f, existing.has(f.finding_id) ? 'unchanged' : 'new')),
+    ...fixed.filter((f) => f.affected_component_id).map((f) => mark(f, 'fixed')),
+  ];
+}
+
 /** Whether a report's findings are logged: every report, but an SCA scan that did not look for vulnerabilities (it would hide the known ones). */
 export function sendsFindings(scanType, canon) {
   return !(SCA_TAG_RE.test(String(scanType)) && canon?.metadata?.scan_info?.vulnerability_scan === false);
 }
 
 /**
- * Best effort, never throws. Nothing is sent when the key names no findings service.
- * @returns {Promise<{findings?:{domain:string, count:number, upgrades:number}, findings_error?:string}>}
+ * The findings and upgrades, then the finding states (a second file: the service takes it for a report it has). Best effort, never throws.
+ * Nothing is sent when the key names no findings service.
+ * @returns {Promise<{findings?:{domain:string, count:number, upgrades:number}, findings_error?:string, states?:number, states_error?:string}>}
  */
 export async function sendFindings(client, { reportId, scanType, canon }) {
   try {
     if (!sendsFindings(scanType, canon)) return {};
     const items = findingItems(canon), upgrades = upgradeItems(canon);
     const domain = await client.uploadFindings(reportId, [...items, ...upgrades]);
-    return domain ? { findings: { domain, count: items.length, upgrades: upgrades.length } } : {};
+    if (!domain) return {};
+    const findings = { domain, count: items.length, upgrades: upgrades.length };
+    try {
+      const states = findingStates(canon);
+      await client.uploadFindingStates(reportId, states);
+      return { findings, states: states.length };
+    } catch (e) { return { findings, states_error: e.message }; }
   } catch (e) { return { findings_error: e.message }; }
 }
 

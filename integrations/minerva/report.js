@@ -11,6 +11,7 @@
 //   5. POST /api/v1/reports/{id}/complete       verdict + numbers computed here from the canonical report
 //   6. the inventory, as JSONL, to the scan's watchlist, when its key names one (./watchlist.js)
 //   7. the report's findings, as JSONL, to the scan's findings service, when its key names one (./findings.js)
+//   8. then each finding's state (new / fixed / unchanged), as a second JSONL file, to the same service
 import os from 'node:os';
 import { isObj } from '../../canonical/common.js';
 import { MinervaClient, MinervaError, MAX_ZIP_BYTES, sha256Hex } from './client.js';
@@ -80,7 +81,7 @@ function blockReasons(canon, violating) {
  * down), and says nothing about it itself: the caller decides what to print.
  * Before `complete`, a machine's key also replaces the machine's latest zip (best effort: a failure is `latest_error`, the push is still ok).
  * After `complete`, the packages go to the watchlist (best effort: `watchlist`, or `watchlist_error`) and the report's findings go to
- * the findings service (best effort: `findings`, or `findings_error`).
+ * the findings service (best effort: `findings`, or `findings_error`), then their states (best effort: `states`, or `states_error`).
  * @param {{zip:Buffer, canon:object, entries?:object[], creds:{domain:string, scheme?:string, token:string, machine_id?:string|null}, client?:MinervaClient}} o
  */
 export async function pushReport({ zip, canon, entries, creds, client }) {
@@ -148,6 +149,7 @@ export async function reportToConsole({ zip, entries, cli = 'ubel', log = consol
     if (r.watchlist_error) console.warn(`[${cli}] Watchlist not updated: ${r.watchlist_error}`);
     if (r.findings) log(`[${cli}] Findings       : ${r.findings.count} finding${r.findings.count === 1 ? '' : 's'}, ${r.findings.upgrades} recommended upgrade${r.findings.upgrades === 1 ? '' : 's'} sent to ${r.findings.domain}`);
     if (r.findings_error) console.warn(`[${cli}] Findings not sent: ${r.findings_error}`);
+    if (r.states_error) console.warn(`[${cli}] Finding states not sent: ${r.states_error}`);
   } else console.warn(`[${cli}] Console upload failed at "${r.step}": ${r.error}`);
   return r;
 }
