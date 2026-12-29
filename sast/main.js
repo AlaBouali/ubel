@@ -9,6 +9,7 @@ import { analyzeSast, analyzeMalware } from './src/analyzer/index.js';
 import { STATIC_ENGINE_VERSION } from './src/static/engine.js';
 import { MALWARE_RULESET_VERSION } from './src/static/rules/malware.js';
 import { SastSarifBuilder }       from './sarif_report_generator.js';
+import { adoptIgnored, ignoredTag } from '../canonical/marks.js';
 import { generateSastHTMLReport } from './html_report_generator.js';
 import { buildSastExecutiveSummary, complianceSummaryForVerified } from './executive_summary.js';
 import { evaluateSastGate, isUnresolvedSastFinding, COVERAGE_TRIGGER_KEYS } from './sast_gate.js';
@@ -299,6 +300,28 @@ async function writeAnalyzeReports(results, opts) {
     diffs,
     results,
   }, null, 2);
+  // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.sast.* and the zip's report.sast.*).
+  // SARIF is built after the canonical report, which knows what is on the ignore list
+  const canonicalPayload = JSON.parse(jsonPayload);
+  const canonical = await writeCanonical({ payload: canonicalPayload, tag, cli: 'ubel-sast', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: await loadPreviousSastReport(zipPath, tag) });
+  adoptIgnored(canonicalPayload.results, results);
+  try {
+    const sarifBuilder = new SastSarifBuilder(results, meta);
+    const sarifPayload = JSON.stringify(sarifBuilder.generate(), null, 2);
+    atomicWriteFile(latestSarif, sarifPayload);
+    bundleEntries.push({ name: reportFileName('report', tag, 'sarif.json'), data: sarifPayload });
+    console.log(`[ubel-sast] SARIF report : ${latestSarif}`);
+  } catch (e) {
+    console.warn(`[ubel-sast] SARIF report failed: ${e.message}`);
+  }
+
+  bundleEntries.push(...canonical);
+  await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-sast' });
+  updateLatestReportZip(zipPath, tag);
+
+  console.log(`\n[ubel-sast] Timestamped bundle : ${zipPath}`);
+  console.log(`[ubel-sast] Latest reports      : ${latestDir}`);
+
   // ── Console summary ────────────────────────────────────────────────────────
   const exploitableResults = results.filter(r =>
     r.findings.some(f => f.taint?.exploitable === true)
@@ -314,7 +337,7 @@ async function writeAnalyzeReports(results, opts) {
     console.log('\n── Exploitable findings ─────────────────────────────────────');
     for (const result of exploitableResults.slice(0, 10)) {
       for (const f of result.findings.filter(f => f.taint?.exploitable === true)) {
-        console.log(`\n  ⚠️ [${upper(f.confidence)}] ${f.vuln_name}`);
+        console.log(`\n  ⚠️ [${upper(f.confidence)}] ${f.vuln_name}${ignoredTag(f)}`);
         console.log(`  Chunk : ${result.id}`);
         console.log(`  Lines : ${result.startLine}–${result.endLine}`);
         if (f.line) console.log(`  Line  : ${f.line}`);
@@ -343,7 +366,7 @@ async function writeAnalyzeReports(results, opts) {
                        f.taint?.sanitized === true ? '(sanitized)' :
                        f.taint?.exploitable === false ? '(mitigated)' :
                        f.taint_skipped ? '(no attacker input needed)' : '(unknown)';
-        console.log(`  🛡️ [${upper(f.confidence)}] ${f.vuln_name} ${status}`);
+        console.log(`  🛡️ [${upper(f.confidence)}] ${f.vuln_name} ${status}${ignoredTag(f)}`);
         console.log(`  Chunk : ${result.id}`);
         console.log(`  Lines : ${result.startLine}–${result.endLine}`);
         if (f.line) console.log(`  Line  : ${f.line}`);
@@ -360,7 +383,7 @@ async function writeAnalyzeReports(results, opts) {
                   f.taint?.inconclusive_reason ||
                   (f.is_valid === null ? 'unknown' : 'unresolved');
       const detail = f.verification_error?.detail || f.taint?.error?.detail || '';
-      console.log(`\n  ❓ [${upper(f.confidence)}] ${f.vuln_name}  (reason: ${why})`);
+      console.log(`\n  ❓ [${upper(f.confidence)}] ${f.vuln_name}  (reason: ${why})${ignoredTag(f)}`);
       console.log(`  Chunk : ${result.id}`);
       console.log(`  Lines : ${result.startLine}–${result.endLine}`);
       if (f.line) console.log(`  Line  : ${f.line}`);
@@ -371,24 +394,6 @@ async function writeAnalyzeReports(results, opts) {
       console.log(`\n  … and ${unresolvedFindings.length - 10} more — see ${zipPath}`);
     }
   }
-  // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.sast.* and the zip's report.sast.*).
-  try {
-    const sarifBuilder = new SastSarifBuilder(results, meta);
-    const sarifPayload = JSON.stringify(sarifBuilder.generate(), null, 2);
-    atomicWriteFile(latestSarif, sarifPayload);
-    bundleEntries.push({ name: reportFileName('report', tag, 'sarif.json'), data: sarifPayload });
-    console.log(`[ubel-sast] SARIF report : ${latestSarif}`);
-  } catch (e) {
-    console.warn(`[ubel-sast] SARIF report failed: ${e.message}`);
-  }
-
-  const canonical = await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-sast', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: await loadPreviousSastReport(zipPath, tag) });
-  bundleEntries.push(...canonical);
-  await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-sast' });
-  updateLatestReportZip(zipPath, tag);
-
-  console.log(`\n[ubel-sast] Timestamped bundle : ${zipPath}`);
-  console.log(`[ubel-sast] Latest reports      : ${latestDir}`);
 
 
   // ── Pass/fail evaluation ────────────────────────────────────────────────────
@@ -475,6 +480,10 @@ async function writeMalwareReports(results, opts) {
     results,
   }, null, 2);
   // The module's own JSON / HTML are not written: the canonical JSON + HTML below are the report (latest.malware.* and the zip's report.malware.*).
+  // SARIF is built after the canonical report, which knows what is on the ignore list
+  const canonicalPayload = JSON.parse(jsonPayload);
+  const canonical = await writeCanonical({ payload: canonicalPayload, tag, cli: 'ubel-mal', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: await loadPreviousSastReport(zipPath, tag) });
+  adoptIgnored(canonicalPayload.results, results);
   try {
     const sarifBuilder = new SastSarifBuilder(results, meta);
     const sarifPayload = JSON.stringify(sarifBuilder.generate(), null, 2);
@@ -485,7 +494,6 @@ async function writeMalwareReports(results, opts) {
     console.warn(`[ubel-malware] SARIF report failed: ${e.message}`);
   }
 
-  const canonical = await writeCanonical({ payload: JSON.parse(jsonPayload), tag, cli: 'ubel-mal', cwd: workingDir, latestDir, atomicWrite: atomicWriteFile, previous: await loadPreviousSastReport(zipPath, tag) });
   bundleEntries.push(...canonical);
   await writeBundle({ zipPath, entries: bundleEntries, atomicWrite: atomicWriteFile, cli: 'ubel-mal' });
   updateLatestReportZip(zipPath, tag);
@@ -507,7 +515,7 @@ async function writeMalwareReports(results, opts) {
       : '\n── 🚨 Confirmed malicious-code findings ─────────────────────────');
     for (const result of results) {
       for (const f of result.findings.filter(f => f.is_valid === true)) {
-        console.log(`\n  🚨 [${f.severity ? upper(f.severity) : upper(f.confidence)}] ${f.vuln_name}`);
+        console.log(`\n  🚨 [${f.severity ? upper(f.severity) : upper(f.confidence)}] ${f.vuln_name}${ignoredTag(f)}`);
         console.log(`  Chunk : ${result.id}`);
         console.log(`  Lines : ${f.detection === 'static' && f.line ? f.line : `${result.startLine}–${result.endLine}`}`);
         console.log(`  Issue : ${f.description}`);
@@ -528,7 +536,7 @@ async function writeMalwareReports(results, opts) {
     console.log('\n── ⚠️  Unverified findings (NOT cleared, NOT confirmed) ──────────');
     for (const result of results) {
       for (const f of result.findings.filter(f => f.is_valid !== true && f.is_valid !== false && !f._parse_error)) {
-        console.log(`\n  ❓ [${upper(f.confidence)}] ${f.vuln_name}`);
+        console.log(`\n  ❓ [${upper(f.confidence)}] ${f.vuln_name}${ignoredTag(f)}`);
         console.log(`  Chunk : ${result.id}`);
         console.log(`  Lines : ${f.detection === 'static' && f.line ? f.line : `${result.startLine}–${result.endLine}`}`);
         console.log(`  Issue : ${f.description}`);

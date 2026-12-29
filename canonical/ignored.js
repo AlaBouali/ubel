@@ -2,6 +2,7 @@
 // canonical/ignored.js — the last canonical step: marks the findings the findings service says are ignored (any family, any finding type),
 // and evaluates the policy again without them, the way sca/engine.js + sca/policy.js treat ignored vulnerabilities.
 import { arr, isObj, sha, STATUS, TYPES } from './common.js';
+import { IGNORED, IGNORED_LICENSE } from './marks.js';
 import { evaluatePolicy } from '../sca/policy.js';
 import { buildExecutiveSummary as scaSummary } from '../sca/executive_summary.js';
 import { summarizeCompliance } from '../sca/compliance_mappings.js';
@@ -200,6 +201,7 @@ function ignoreChecks(t, q, payload) {
     return k.status === 'fail' && n > 0 && !left.has(k.check) && !k.suppressed && n >= (k.findings || 0);
   }).map((k) => k.check));
   if (!gone.size) return;
+  for (const k of arr(payload.checks)) if (gone.has(k.check)) IGNORED.set(k, null);
   const mark = (list) => arr(list).map((k) => (gone.has(k.check) ? { ...k, status: 'ignored' } : k));
   q.checks = mark(q.checks);
   q.coverage = { ...q.coverage, ...buildCoverage(q.checks, q.coverage?.notes), status: q.coverage?.status };
@@ -287,17 +289,47 @@ export function rebuildWithoutIgnored(t, payload, family, translate) {
   }
 }
 
-// A copy of the payload without the entries the ignored findings were translated from.
-function payloadWithoutIgnored(t, payload, translate) {
+// A tagged copy of the payload, and the ignoring reason of each of its entries that was translated into ignored findings only.
+function locate(t, payload, translate) {
   const tagged = tag(JSON.parse(JSON.stringify(payload)));
-  const goneRefs = new Set(), keptRefs = new Set(), goneKeys = new Set();
+  const goneRefs = new Map(), keptRefs = new Set(), goneKeys = new Map();
   translate(tagged).forEach((f, i) => {
     const d = f.details || {};
-    const ignored = t.findings[i].is_ignored;
-    if (d._ref) (ignored ? goneRefs : keptRefs).add(d._ref);
-    if (ignored && d.id && d.affected_dependency) goneKeys.add(advisoryKey(d.affected_dependency, d.affected_dependency_version, d.id));
+    const { is_ignored: ignored, ignoring_reason: reason = null } = t.findings[i];
+    if (d._ref) { if (ignored) goneRefs.set(d._ref, reason); else keptRefs.add(d._ref); }
+    if (ignored && d.id && d.affected_dependency) goneKeys.set(advisoryKey(d.affected_dependency, d.affected_dependency_version, d.id), reason);
   });
-  const gone = (ref) => goneRefs.has(ref) && !keptRefs.has(ref);
-  return prune(tagged, (x) => gone(x._ref) || gone(x.vuln?._ref)
-    || (x.component?.advisory != null && goneKeys.has(advisoryKey(x.component.name, x.component.version, x.component.advisory))));
+  const reasonOf = (x) => {
+    for (const ref of [x._ref, x.vuln?._ref]) if (goneRefs.has(ref) && !keptRefs.has(ref)) return goneRefs.get(ref);
+    return x.component?.advisory != null ? goneKeys.get(advisoryKey(x.component.name, x.component.version, x.component.advisory)) : undefined;
+  };
+  return { tagged, reasonOf };
+}
+
+// A copy of the payload without the entries the ignored findings were translated from.
+function payloadWithoutIgnored(t, payload, translate) {
+  const { tagged, reasonOf } = locate(t, payload, translate);
+  return prune(tagged, (x) => reasonOf(x) !== undefined);
+}
+
+/** Records in ./marks.js the ignored entries of `payload` itself. `payload` is not modified. */
+export function recordIgnored(t, payload, family, translate) {
+  try {
+    const { tagged, reasonOf } = locate(t, payload, translate);
+    const walk = (original, copy) => {
+      if (!original || !copy || typeof copy !== 'object') return;
+      const reason = isObj(copy) ? reasonOf(copy) : undefined;
+      if (reason !== undefined) IGNORED.set(original, reason);
+      for (const k of Object.keys(copy)) if (k !== '_ref') walk(original[k], copy[k]);
+    };
+    walk(payload, tagged);
+    if (family !== 'sca') return;
+    const licenses = new Map(t.findings.filter((f) => f.is_ignored && f.type === TYPES.LICENSE).map((f) => [f.affected_component_id, f.ignoring_reason ?? null]));
+    for (const c of arr(payload.inventory)) {
+      const id = c.id ?? `${c.name}@${c.version}`;
+      if (licenses.has(id)) IGNORED_LICENSE.set(c, licenses.get(id));
+    }
+  } catch (e) {
+    console.warn(`[canonical] ignored findings not marked for the scanner's own output: ${e.message}`);
+  }
 }

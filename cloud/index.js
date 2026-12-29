@@ -386,8 +386,6 @@ async function main() {
   reporter.findings = reporter.findings.filter((f) => (SEVERITY_RANK[f.severity] ?? 4) <= minRank);
   const hiddenByFilter = totalBeforeFilter - reporter.findings.length;
 
-  if (!args.quiet) reporter.printSummary();
-
   const meta = {
     generated_at: new Date().toISOString(),
     tool_version: TOOL_VERSION,
@@ -400,7 +398,13 @@ async function main() {
     hidden_by_filter: hiddenByFilter,
   };
 
-  const { verdict } = await writeCloudReports(reporter, meta, args);
+  // printed after the reports: the ignore list is known only once the canonical report is built (printed even when writing fails)
+  let verdict;
+  try {
+    ({ verdict } = await writeCloudReports(reporter, meta, args));
+  } finally {
+    if (!args.quiet) reporter.printSummary();
+  }
 
   let exitCode;
   if (args.failOn.mode === 'none') {

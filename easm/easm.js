@@ -650,17 +650,18 @@ async function main() {
 
   const reportPayload = buildReportPayload(scanResult, meta);
 
-  if (!args.quiet) {
-    printScanSummary(reportPayload, `ubel-easm External Attack Surface Scan Summary — ${label}`);
-  }
-
   // reportType is "easm-full" rather than "easm-easm": every sibling entry
   // point names its report type "easm-<word>" (easm-domain, easm-host,
   // easm-url) using a word that isn't the module's own name; this keeps
   // that same convention instead of doubling "easm" here, while still
   // starting with "easm-" so all four report families sort and namespace
   // together (history folder easm, latest copies .ubel/reports/latest.easm.*).
-  await writeEasmReports(reportPayload, args, { reportType: 'easm-full', cliLabel: '[ubel-easm]' });
+  // printed after the reports: the ignore list is known only once the canonical report is built (printed even when writing fails)
+  try {
+    await writeEasmReports(reportPayload, args, { reportType: 'easm-full', cliLabel: '[ubel-easm]' });
+  } finally {
+    if (!args.quiet) printScanSummary(reportPayload, `ubel-easm External Attack Surface Scan Summary — ${label}`);
+  }
 
   process.exitCode = failOnExitCode(scanResult.vulnerabilities, args.failOn, { blockKev: args.blockKev, epssThreshold: args.epssThreshold, misconfigurations: scanResult.misconfigurations?.findings });
 }

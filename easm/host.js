@@ -632,11 +632,12 @@ async function main() {
 
   const reportPayload = buildReportPayload(scanResult, meta);
 
-  if (!args.quiet) {
-    printScanSummary(reportPayload, `ubel-host External Attack Surface Scan Summary — ${label}`);
+  // printed after the reports: the ignore list is known only once the canonical report is built (printed even when writing fails)
+  try {
+    await writeEasmReports(reportPayload, args, { reportType: 'easm-host', cliLabel: '[ubel-host]' });
+  } finally {
+    if (!args.quiet) printScanSummary(reportPayload, `ubel-host External Attack Surface Scan Summary — ${label}`);
   }
-
-  await writeEasmReports(reportPayload, args, { reportType: 'easm-host', cliLabel: '[ubel-host]' });
 
   process.exitCode = failOnExitCode(scanResult.vulnerabilities, args.failOn, { blockKev: args.blockKev, epssThreshold: args.epssThreshold, misconfigurations: scanResult.misconfigurations?.findings });
 

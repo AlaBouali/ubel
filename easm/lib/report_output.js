@@ -7,6 +7,7 @@
 // parameters are what let them share this without colliding on each
 // other's report folder, latest-pointer filenames, or console prefix.
 
+import { ignoredTag } from "../../canonical/marks.js";
 import fs from "fs";
 import path from "path";
 import { generateHtmlReport } from "./html_report.js";
@@ -293,7 +294,7 @@ export function printScanSummary(reportPayload, headerLabel) {
     const cves = extractCveIds(v).filter(c => c !== String(v.id).toUpperCase());
     const cveTag = cves.length ? `  [${cves.join(", ")}]` : "";
     const kevTag = v.is_kev === true ? "  KEV" : "";
-    console.log(`[${v.is_infection ? "INFECTION" : v.severity.toUpperCase()}] ${v.id}${cveTag}${kevTag}  (${label})`);
+    console.log(`[${v.is_infection ? "INFECTION" : v.severity.toUpperCase()}] ${v.id}${cveTag}${kevTag}  (${label})${ignoredTag(v)}`);
     for (const fix of (v.fixes || [])) console.log(`  fix: ${fix}`);
   }
   console.log("");

@@ -18,6 +18,7 @@ import { ECOSYSTEMS, UNSUPPORTED, resolveEcosystem, ecosystemNames } from './lib
 import { analyzePackage, resolveAdvisories, DEFAULTS, SAST_DEFAULTS } from './lib/scan.js';
 import './lib/rules.js';
 import { SEVERITY_RANK, SEVERITIES } from '../mobile/lib/rules.js';
+import { ignoredTag } from '../canonical/marks.js';
 import { buildPayload, buildHtml, flattenFindings } from '../mobile/lib/report.js';
 import { parseFailOn, evaluateGate, diffReports, reportIdentity } from '../mobile/index.js';
 import { gap } from '../mobile/lib/coverage.js';
@@ -263,7 +264,7 @@ export async function main() {
     const pk = scan.apps[0].package;
     console.log(`Hooks reaching consumers: ${pk.hooks.filter(h => h.consumer !== false).length} · Dependencies declared: ${pk.dependency_total} (${Object.entries(pk.pin_summary).map(([k, v]) => `${v} ${k}`).join(', ') || 'none'}) · Components checked: ${ds.queryable || 0}, with advisories: ${ds.vulnerable_dependencies || 0}`);
     if (scan.stats?.sast) { const sa = scan.stats.sast, ma = sa.malware || {}; console.log(`SAST (static rules, no LLM): ${sa.findings} vulnerability finding(s) · ${sa.chunks_scanned} chunk(s) in ${sa.files_staged} file(s) · ${sa.rules_loaded ?? '?'} rule(s)${sa.custom_rules_loaded ? ` (${sa.custom_rules_loaded} custom)` : ''}`); console.log(`Malware (static rules, no LLM): ${ma.findings ?? 0} finding(s) · ${ma.chunks_scanned ?? 0} chunk(s) · ${ma.rules_loaded ?? '?'} rule(s)`); }
-    for (const f of flattenFindings(payload).filter(x => x.severity !== 'info').slice(0, 40)) console.log(`  [${f.severity.toUpperCase()}] ${f.title} -- ${f.artifact}`);
+    for (const f of flattenFindings(payload).filter(x => x.severity !== 'info').slice(0, 40)) console.log(`  [${f.severity.toUpperCase()}] ${f.title} -- ${f.artifact}${ignoredTag(f)}`);
     for (const n of payload.analysis_notes) console.log(`  note: ${n}`);
   }
   if (gate.exit_code === 2) console.error(`[ubel-package] gate FAILED: ${gate.hits} issue(s) at or above ${args.failOnParsed.severity}${gate.tolerated ? ` (${gate.tolerated} tolerated)` : ''} (--fail-on ${gate.fail_on}).`);

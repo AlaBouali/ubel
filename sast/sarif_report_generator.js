@@ -15,6 +15,7 @@
 // Output: SARIF 2.1.0 document (plain JS object — caller serialises to JSON)
 
 import path   from 'path';
+import { ignoredReason } from '../canonical/marks.js';
 import crypto from 'crypto';
 import { TOOL_NAME, TOOL_VERSION } from '../sca/info.js';
 import { getGitMetadata }           from '../sca/git_info.js';
@@ -417,6 +418,12 @@ export class SastSarifBuilder {
           justification:   finding.reason || 'LLM verification pass determined this is a false positive.',
           location:        { physicalLocation: location.physicalLocation },
         }];
+      }
+
+      // On the ignore list
+      const ignored = ignoredReason(finding);
+      if (ignored !== undefined) {
+        result.suppressions = [...(result.suppressions || []), { kind: 'external', status: 'accepted', justification: `Ignored: ${ignored || 'no reason given'}` }];
       }
 
       out.push(result);

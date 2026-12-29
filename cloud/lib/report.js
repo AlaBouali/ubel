@@ -1,4 +1,5 @@
 'use strict';
+import { ignoredReason, ignoredTag } from '../../canonical/marks.js';
 import { atomicWriteFile } from '../../sca/report_naming.js';
 import { getComplianceForCloudCheck } from '../../sca/compliance_mappings.js';
 
@@ -103,14 +104,15 @@ class Reporter {
     for (const f of this.findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
 
     console.log('\n=== Cloud Misconfiguration Scan Summary ===');
-    console.log(`Total findings: ${this.findings.length}`);
+    const ignored = this.findings.filter((f) => ignoredReason(f) !== undefined).length;
+    console.log(`Total findings: ${this.findings.length}${ignored ? `  (${ignored} ignored)` : ''}`);
     console.log(
       `  critical: ${counts.critical}  high: ${counts.high}  medium: ${counts.medium}  low: ${counts.low}  info: ${counts.info}`
     );
     console.log('');
 
     for (const f of this.sorted()) {
-      console.log(`[${f.severity.toUpperCase()}] (${f.provider}/${f.service}) ${f.title}`);
+      console.log(`[${f.severity.toUpperCase()}] (${f.provider}/${f.service}) ${f.title}${ignoredTag(f)}`);
       console.log(`  resource: ${f.resource}${f.region ? '  region: ' + f.region : ''}`);
       console.log(`  ${f.description}`);
       console.log(`  fix: ${f.remediation}`);

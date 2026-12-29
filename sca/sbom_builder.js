@@ -1,5 +1,6 @@
 // sbom_builder.js — CycloneDX 1.6 SBOM generator (Node.js port of Python version)
 
+import { ignoredReason, IGNORED_LICENSE } from "../canonical/marks.js";
 import { randomUUID } from "crypto";
 import { TOOL_NAME, TOOL_VERSION } from "./info.js";
 import { vexAnalysis } from "./vex.js";
@@ -209,6 +210,12 @@ export class CycloneDXBuilder {
           { name: "license.reason",       value: item.license_info.reason || "" },
         );
       }
+      if (IGNORED_LICENSE.has(item)) {
+        props.push(
+          { name: "license.ignored",        value: "true" },
+          { name: "license.ignoring_reason", value: IGNORED_LICENSE.get(item) || "" },
+        );
+      }
       // Suggested upgrade versions that fix vulns in bulk, plus the vulns with
       // no fix (see suggested_fixes.js). Component properties are flat string
       // pairs, so the object travels JSON-encoded like other structured values.
@@ -362,6 +369,23 @@ export class CycloneDXBuilder {
         );
       }
 
+      // On the ignore list: said in the VEX analysis (no claim about exploitability: `state` stays what reachability found) and as properties.
+      const ignored = ignoredReason(v);
+      if (ignored !== undefined) {
+        if (entry.analysis) {
+          entry.analysis = {
+            ...entry.analysis,
+            response: ["will_not_fix"],
+            detail: [entry.analysis.detail, `Ignored: ${ignored || "no reason given"}`].filter(Boolean).join(" | "),
+          };
+        }
+        entry.properties = entry.properties || [];
+        entry.properties.push(
+          { name: "ubel:is_ignored",      value: "true" },
+          { name: "ubel:ignoring_reason", value: ignored || "" },
+        );
+      }
+
       // Exploit intelligence (CISA KEV + FIRST EPSS).
       {
         const ti = this._threatIntelProps(v);
@@ -444,6 +468,7 @@ export class CycloneDXBuilder {
         column_start:  f.column_start,
         column_end:    f.column_end,
         match_preview: f.match_preview,
+        ...(ignoredReason(f) === undefined ? {} : { is_ignored: true, ignoring_reason: ignoredReason(f) }),
       })),
     };
   }

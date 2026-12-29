@@ -68,6 +68,7 @@ import { writeCanonical, writeBundle, nativeBaseline } from "../canonical/index.
 import { remoteBaseline } from "../integrations/minerva/baseline.js";
 import { startScan } from '../integrations/minerva/session.js';
 import { markIgnored } from '../integrations/minerva/findings.js';
+import { adoptIgnored, ignoredTag } from '../canonical/marks.js';
 function safeJsonString(data, maxSizeMb = 100) {
   const json = JSON.stringify(data, null);
   if (json.length > maxSizeMb * 1024 * 1024) {
@@ -3281,6 +3282,7 @@ export class UbelEngineInstance {
       }
 
       const summaryEntries = Object.values(findingsSummary);
+      const ignoredKeys = new Set(vulnerabilities.filter(v => v.is_ignored === true).map(v => v.finding_key));
       if (summaryEntries.length > 0) {
         if (!is_script) {
           console.log("Findings Summary:");
@@ -3295,6 +3297,8 @@ export class UbelEngineInstance {
           if (s.medium)    counts.push(`${s.medium} medium`);
           if (s.low)       counts.push(`${s.low} low`);
           if (s.unknown)   counts.push(`${s.unknown} unknown`);
+          const ignoredCount = pkg.vulnerabilities.filter(v => ignoredKeys.has(v.finding_key)).length;
+          if (ignoredCount) counts.push(`${ignoredCount} of them ignored`);
 
           if (!is_script) {
             console.log(`  ${pkg.name}@${pkg.version}  [${counts.join(", ")}]`);
@@ -3307,7 +3311,7 @@ export class UbelEngineInstance {
             const cves  = extractCveIds(vuln).filter(c => c !== String(vuln.id).toUpperCase());
             const cveTag = cves.length ? `  [${cves.join(", ")}]` : "";
             if (!is_script) {
-              console.log(`    \u2022 ${vuln.id}${cveTag}  ${label}${score}`);
+              console.log(`    \u2022 ${vuln.id}${cveTag}  ${label}${score}${ignoredKeys.has(vuln.finding_key) ? "  [IGNORED]" : ""}`);
               for (const fix of (vuln.fixes || [])) {
                 console.log(`      fix: ${fix}`);
               }
@@ -3316,12 +3320,6 @@ export class UbelEngineInstance {
 
           if (!is_script) console.log();
         }
-      }
-
-      if (!is_script) {
-        console.log(`Policy Decision: ${allowed ? "ALLOW" : "BLOCK"}`);
-        console.log();
-        console.log();
       }
 
       // ── latest.<tag>.{json,html,cdx.json,sarif.json}: json + html are the canonical report (written by writeCanonical below) ───────────────────────
@@ -3357,20 +3355,6 @@ export class UbelEngineInstance {
       // SARIF; license and secrets scans get neither.
       // (a ubel-resbom run follows the scan its SBOM came from: report tag "<tag>_resbom".)
       const writeSarif  = scaWritesSarif(reportTag);
-      const sbomString  = writeSbom
-        ? redact(safeJsonString(new CycloneDXBuilder(finalJson).generate(), 1000))
-        : null;
-      const sarifString = writeSarif
-        ? redact(safeJsonString(new SarifBuilder(finalJson).generate(), 1000))
-        : null;
-
-      if (writeSbom) {
-        atomicWriteFile(path.join(latestDir, reportFileName("latest", reportTag, "cdx.json")), sbomString);
-      }
-      if (writeSarif) {
-        atomicWriteFile(path.join(latestDir, reportFileName("latest", reportTag, "sarif.json")), sarifString);
-      }
-
       // ── Timestamped bundle ──────────────────────────────────────────────────
       // json/html/sbom/sarif used to be written out as four separate files
       // per scan alongside each other; they're now bundled into a single
@@ -3383,11 +3367,35 @@ export class UbelEngineInstance {
       // (the asset was resolved above, before the report was built).
       // Canonical report (schema 0.2.0): translation of the payload above — written beside the other reports, silent on stdout.
       const scanCli = (this.engine && this.engine !== TOOL_NAME) ? `ubel-${this.engine}` : `ubel-${String(reportTag).replace(/^licenses$/, "license")}`;
-      const canonicalEntries = await writeCanonical({ payload: JSON.parse(jsonReportString), tag: reportTag, cli: scanCli, cwd: projectRoot, latestDir, atomicWrite: atomicWriteFile, log: () => {}, sequences: sequencesByComponent, previous: await loadPreviousReport(zipPath, reportTag) });
+      const canonicalPayload = JSON.parse(jsonReportString);
+      const canonicalEntries = await writeCanonical({ payload: canonicalPayload, tag: reportTag, cli: scanCli, cwd: projectRoot, latestDir, atomicWrite: atomicWriteFile, log: () => {}, sequences: sequencesByComponent, previous: await loadPreviousReport(zipPath, reportTag) });
       // ignored findings the engine did not mark (secrets, licenses): the canonical step evaluated the policy without them
       if (canonicalEntries.verdict?.fresh) {
         ({ allowed, reason } = canonicalEntries.verdict);
         finalJson.decision = { ...finalJson.decision, allowed, reason };
+      }
+      if (!is_script) {
+        const onList = canonicalEntries.verdict?.ignored.length;
+        if (onList) console.log(`Ignored findings: ${onList} (on the ignore list)`);
+        console.log(`Policy Decision: ${allowed ? "ALLOW" : "BLOCK"}`);
+        console.log();
+        console.log();
+      }
+
+      // SBOM and SARIF are written after the canonical step: it knows every ignored finding (secrets and licenses included)
+      adoptIgnored(canonicalPayload, finalJson);
+      const sbomString  = writeSbom
+        ? redact(safeJsonString(new CycloneDXBuilder(finalJson).generate(), 1000))
+        : null;
+      const sarifString = writeSarif
+        ? redact(safeJsonString(new SarifBuilder(finalJson).generate(), 1000))
+        : null;
+
+      if (writeSbom) {
+        atomicWriteFile(path.join(latestDir, reportFileName("latest", reportTag, "cdx.json")), sbomString);
+      }
+      if (writeSarif) {
+        atomicWriteFile(path.join(latestDir, reportFileName("latest", reportTag, "sarif.json")), sarifString);
       }
       // the zip is built in memory, written to the history folder, and sent to the console when `ubel-console join` saved credentials
       await writeBundle({ zipPath, atomicWrite: atomicWriteFile, cli: scanCli, entries: [

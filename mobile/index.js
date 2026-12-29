@@ -26,6 +26,7 @@ import { enrichAdvisories } from './lib/threatintel.js';
 export { extractMobileDependencies, scanMobileDependencies };
 import { Findings } from './lib/findings.js';
 import { SEVERITY_RANK, SEVERITIES } from './lib/rules.js';
+import { ignoredTag } from '../canonical/marks.js';
 import { buildPayload, buildHtml, complianceForMobileFinding, isMisconfigurationFinding, isSecretFinding, isVulnerabilityFinding, flattenFindings } from './lib/report.js';
 import { loadPreviousReport } from '../cloud/lib/previous_report.js';
 import { reportTimestamp, reportFileName, historyZipPath, updateLatestReportZip, atomicWriteFile, assetFor, generateReportId } from '../sca/report_naming.js';
@@ -492,7 +493,7 @@ export async function main() {
     const ds = payload.dependency_summary || {};
     console.log(`Dependencies: ${ds.total || 0} detected, ${ds.queryable || 0} queried, ${ds.vulnerable_dependencies || 0} with known vulnerabilities (${ds.vulnerabilities || 0} advisory matches)`);
     const issues = flattenFindings(payload);
-    for (const f of issues.filter(x => x.severity !== 'info').slice(0, 40)) console.log(`  [${f.severity.toUpperCase()}] ${f.title} — ${f.artifact}`);
+    for (const f of issues.filter(x => x.severity !== 'info').slice(0, 40)) console.log(`  [${f.severity.toUpperCase()}] ${f.title} — ${f.artifact}${ignoredTag(f)}`);
     for (const n of payload.analysis_notes) console.log(`  note: ${n}`);
   }
   // One line on stderr whatever --quiet says: a CI log must say why the job went red (or amber).

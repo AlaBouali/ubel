@@ -1,5 +1,6 @@
 // sarif_builder.js — SARIF 2.1.0 generator (fixes SARIF1004)
 
+import { ignoredReason, IGNORED_LICENSE } from "../canonical/marks.js";
 import fs from "fs";
 import path from "path";
 import { isNotAffected, notAffectedJustification } from "./vex.js";
@@ -38,6 +39,9 @@ const INSTALL_DIR_NAMES = new Set(["node_modules", "site-packages", "dist-packag
 // so GitHub can still bucket it (it reads `security-severity`: >=9 critical, 7-8.9 high,
 // 4-6.9 medium, <4 low).
 const SECURITY_SEVERITY_BY_LABEL = { critical: 9.5, high: 8.0, medium: 5.5, moderate: 5.5, low: 2.0 };
+
+/** The suppression of a finding on the ignore list. `reason` is undefined when the finding is not on it. */
+const ignoreSuppression = (reason) => (reason === undefined ? [] : [{ kind: "external", status: "accepted", justification: `Ignored: ${reason || "no reason given"}` }]);
 
 /**
  * Convert UBEL final JSON into a SARIF 2.1.0 document.
@@ -693,14 +697,18 @@ export class SarifBuilder {
         locations:
           this._buildLocations(v),
 
-        ...(isUnreachable ? {
-          suppressions: [{
-            kind: "external",
-            status: "accepted",
-            justification:
-              `${notAffectedJustification(v)}: ${(v.reachability && v.reachability.rationale) || "not reachable"}`,
-          }],
-        } : {}),
+        ...(() => {
+          const suppressions = [
+            ...(isUnreachable ? [{
+              kind: "external",
+              status: "accepted",
+              justification:
+                `${notAffectedJustification(v)}: ${(v.reachability && v.reachability.rationale) || "not reachable"}`,
+            }] : []),
+            ...ignoreSuppression(ignoredReason(v)),
+          ];
+          return suppressions.length ? { suppressions } : {};
+        })(),
 
         partialFingerprints: {
           vulnerabilityId:
@@ -1068,6 +1076,7 @@ export class SarifBuilder {
 
     return (secrets.findings || []).map(f => ({
       ruleId: f.id,
+      ...(ignoredReason(f) === undefined ? {} : { suppressions: ignoreSuppression(ignoredReason(f)) }),
       ruleIndex: ruleIndexMap.get(f.id),
       level: this._severityToLevel(f.severity),
       message: {
@@ -1252,6 +1261,7 @@ export class SarifBuilder {
 
       results.push({
         ruleId,
+        ...(IGNORED_LICENSE.has(item) ? { suppressions: ignoreSuppression(IGNORED_LICENSE.get(item)) } : {}),
         ruleIndex: ruleIndexMap.get(ruleId),
         level,
         message: {

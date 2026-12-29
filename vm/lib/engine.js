@@ -13,6 +13,8 @@
 // report can say how much of the baseline was actually evaluated, instead of leaving "no findings" to be read
 // as "clean".
 
+import { ignoredReason, ignoredTag } from '../../canonical/marks.js';
+
 const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
 
 const na = (reason) => ({ __outcome: 'na', reason });
@@ -64,14 +66,15 @@ class Reporter {
   printSummary(title) {
     const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
     for (const f of this.findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
-    const c = { pass: 0, fail: 0, na: 0, unassessed: 0 };
-    for (const k of this.checks) c[k.status]++;
+    const c = { pass: 0, fail: 0, na: 0, unassessed: 0, ignored: 0 };
+    for (const k of this.checks) c[ignoredReason(k) === undefined ? k.status : 'ignored']++;
+    const ignored = this.findings.filter((f) => ignoredReason(f) !== undefined).length;
     console.log(`\n=== ${title} ===`);
-    console.log(`Checks evaluated: ${this.checks.length}  passed: ${c.pass}  failed: ${c.fail}  not applicable: ${c.na}  not assessed: ${c.unassessed}`);
-    console.log(`Total findings: ${this.findings.length}`);
+    console.log(`Checks evaluated: ${this.checks.length}  passed: ${c.pass}  failed: ${c.fail}  ignored: ${c.ignored}  not applicable: ${c.na}  not assessed: ${c.unassessed}`);
+    console.log(`Total findings: ${this.findings.length}${ignored ? `  (${ignored} ignored)` : ''}`);
     console.log(`  critical: ${counts.critical}  high: ${counts.high}  medium: ${counts.medium}  low: ${counts.low}  info: ${counts.info}\n`);
     for (const f of this.sorted()) {
-      console.log(`[${f.severity.toUpperCase()}] (${f.area}) ${f.title}`);
+      console.log(`[${f.severity.toUpperCase()}] (${f.area}) ${f.title}${ignoredTag(f)}`);
       console.log(`  resource: ${f.resource}${f.scope ? '  scope: ' + f.scope : ''}`);
       console.log(`  ${f.description}`);
       console.log(`  fix: ${f.remediation}\n`);

@@ -24,7 +24,7 @@ import { restore as restoreAppscan } from './adapters/appscan.js';
 import { restore as restoreMcp } from './adapters/mcp.js';
 import { buildZip } from '../sca/zip_writer.js';
 import { reportToConsole, fetchIgnored } from '../integrations/minerva/index.js';
-import { applyIgnored, rebuildWithoutIgnored } from './ignored.js';
+import { applyIgnored, rebuildWithoutIgnored, recordIgnored } from './ignored.js';
 
 export { SCHEMA_VERSION };
 const ADAPTERS = { sca, sast, cloud, posture, runtime, identity, appscan, mcp, easm };
@@ -67,7 +67,9 @@ export function toCanonical(payload, opts = {}) {
   if (opts.ignored?.size || findings.some((f) => f.is_ignored)) {
     const applied = applyIgnored(t, payload, family, opts.ignored ?? new Map());
     opts.onIgnored?.(applied);
-    rebuildWithoutIgnored(t, payload, family, (p) => normalizeReport(ADAPTERS[family].translate(p, opts, { buildMetadata }), { fail_on: opts.fail_on, scan_info: raw.metadata?.scan_info }).findings);
+    const translate = (p) => normalizeReport(ADAPTERS[family].translate(p, opts, { buildMetadata }), { fail_on: opts.fail_on, scan_info: raw.metadata?.scan_info }).findings;
+    if (opts.ignored?.size) recordIgnored(t, payload, family, translate);
+    rebuildWithoutIgnored(t, payload, family, translate);
   }
   t.metadata.scan_info.is_blocked = isBlocked(t.policy, findings);
   // scan_family: which translator produced the report (sca · sast · cloud · posture (vm / k8s) · runtime · identity (ad / eid) · easm · appscan · mcp), next to scan_type (the tool)
@@ -225,6 +227,8 @@ export async function writeCanonical({ payload, tag, cli, cwd, latestDir, fail_o
         remaining: canon.findings.filter((f) => !f.is_ignored), ignored: canon.findings.filter((f) => f.is_ignored),
       };
     }
+    const onList = canon.findings.filter((f) => f.is_ignored).length;
+    if (onList) log(`[${cli}] Ignored findings : ${onList} (on the ignore list)`);
     const json = JSON.stringify(canon);
     const write = atomicWrite || ((f, d) => fs.writeFileSync(f, d));
     const jp = path.join(latestDir, `latest.${tag}.json`);

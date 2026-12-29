@@ -32,6 +32,7 @@ import { hostExposure } from './lib/net.js';
 import { allProcesses, candidateEndpoints, describeProcess, matchProcesses, procSupported, DEFAULT_PORTS } from './lib/observe.js';
 import { listeners } from './lib/procfs.js';
 import { loadBaseline, writeReports } from './lib/report.js';
+import { ignoredTag } from '../canonical/marks.js';
 import { flattenFindings } from '../mobile/lib/report.js';
 import { startScan } from '../integrations/minerva/session.js';
 
@@ -415,7 +416,7 @@ export async function runCli(mode) {
     console.log(`\n=== MCP ${mode} security scan: ${payload.apps.length} entr${payload.apps.length === 1 ? 'y' : 'ies'}${m.clients.length ? ` · ${m.clients.join(', ')}` : ''} ===`);
     console.log(`Issues: ${payload.summary.total}  (critical ${c.critical}, high ${c.high}, medium ${c.medium}, low ${c.low}, info ${c.info})`);
     if (mode === 'server') console.log(`Probed live: ${m.probed} (${m.unauthenticated} without authentication) · tools read: ${m.tools} · packages analysed: ${m.packages} · running processes matched: ${m.processes}`);
-    for (const f of flattenFindings(payload).filter(x => x.severity !== 'info').slice(0, 40)) console.log(`  [${f.severity.toUpperCase()}] ${clean(f.title)} -- ${clean(f.artifact)}`);
+    for (const f of flattenFindings(payload).filter(x => x.severity !== 'info').slice(0, 40)) console.log(`  [${f.severity.toUpperCase()}] ${clean(f.title)} -- ${clean(f.artifact)}${ignoredTag(f)}`);
     for (const n of payload.analysis_notes) console.log(`  note: ${clean(n)}`);
     if (payload.diffs) console.log(`  diff vs previous scan: ${payload.diffs.summary ? JSON.stringify(payload.diffs.summary) : 'see the Diffs tab'}`);
   }

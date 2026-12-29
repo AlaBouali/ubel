@@ -30,6 +30,7 @@ import { SecretScanner } from '../mobile/lib/secrets.js';
 import { Findings } from '../mobile/lib/findings.js';
 import { Notes, gap } from '../mobile/lib/coverage.js';
 import { SEVERITY_RANK, SEVERITIES } from '../mobile/lib/rules.js';
+import { ignoredTag } from '../canonical/marks.js';
 import { buildPayload, buildHtml, flattenFindings } from '../mobile/lib/report.js';
 import { parseFailOn, evaluateGate, diffReports, reportIdentity } from '../mobile/index.js';
 import { loadPreviousReport } from '../cloud/lib/previous_report.js';
@@ -525,7 +526,7 @@ export async function main() {
     console.log(`  Vulnerabilities: ${bc.vulnerabilities}  ·  Secrets: ${bc.secrets}  ·  Misconfigurations: ${bc.misconfigurations}`);
     const ds = payload.dependency_summary || {};
     console.log(`Components: ${ds.total || 0} detected, ${ds.queryable || 0} queried, ${ds.vulnerable_dependencies || 0} with known vulnerabilities (${ds.vulnerabilities || 0} advisory matches)`);
-    for (const f of flattenFindings(payload).filter(x => x.severity !== 'info').slice(0, 40)) console.log(`  [${f.severity.toUpperCase()}] ${f.title} -- ${f.artifact}`);
+    for (const f of flattenFindings(payload).filter(x => x.severity !== 'info').slice(0, 40)) console.log(`  [${f.severity.toUpperCase()}] ${f.title} -- ${f.artifact}${ignoredTag(f)}`);
     for (const n of payload.analysis_notes) console.log(`  note: ${n}`);
   }
   if (gate.exit_code === 2) console.error(`[ubel-binary] gate FAILED: ${gate.hits} issue(s) at or above ${args.failOnParsed.severity}${gate.tolerated ? ` (${gate.tolerated} tolerated)` : ''} (--fail-on ${gate.fail_on})${hidden ? `; ${hidden} lower-severity finding(s) are hidden from the report by --min-severity` : ''}.`);

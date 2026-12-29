@@ -115,17 +115,21 @@ async function runCli(spec, argv = process.argv.slice(2)) {
   reporter.findings = reporter.findings.filter((f) => (SEVERITY_RANK[f.severity] ?? 4) <= minRank);
   const hidden = total - reporter.findings.length;
 
-  if (!args.quiet) reporter.printSummary(spec.heading);
-
   const notes = [...(prepared.notes ? prepared.notes() : [])];
   if (reporter.suppressed) notes.push(`${reporter.suppressed} further finding(s) were not listed (per-check cap); the first ones of each check are shown.`);
   const options = { ...(prepared.options || {}), ...(args.only.length ? { only: args.only } : {}), ...(args.skip.length ? { skip: args.skip } : {}) };
 
-  const { verdict } = await writeReports(spec, reporter, {
-    profile: spec.profile, target: prepared.target, notes, options, min_severity: args.minSeverity, hidden_by_filter: hidden,
-    generated_at: new Date().toISOString(), tool_version: TOOL_VERSION,
-    ...(prepared.meta ? await prepared.meta() : {}),
-  }, args, prepared.sameTarget);
+  // printed after the reports: the ignore list is known only once the canonical report is built (printed even when writing fails)
+  let verdict;
+  try {
+    ({ verdict } = await writeReports(spec, reporter, {
+      profile: spec.profile, target: prepared.target, notes, options, min_severity: args.minSeverity, hidden_by_filter: hidden,
+      generated_at: new Date().toISOString(), tool_version: TOOL_VERSION,
+      ...(prepared.meta ? await prepared.meta() : {}),
+    }, args, prepared.sameTarget));
+  } finally {
+    if (!args.quiet) reporter.printSummary(spec.heading);
+  }
 
   // exit code
   const fo = args.failOn;
