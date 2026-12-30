@@ -18,7 +18,7 @@ import { MinervaClient, MinervaError, MAX_ZIP_BYTES, sha256Hex } from './client.
 import { loadCredentials } from './credentials.js';
 import { forgetLatest, keepsLatest } from './baseline.js';
 import { buildZip } from '../../sca/zip_writer.js';
-import { scanSession, endScan } from './session.js';
+import { scanSession, endScan, forceConsole } from './session.js';
 import { sendToWatchlist } from './watchlist.js';
 import { sendFindings } from './findings.js';
 
@@ -103,6 +103,7 @@ export async function pushReport({ zip, canon, entries, creds, client }) {
       asset_id: si.asset_id, asset_name: si.asset_name || si.asset_id, report_id: si.report_id, scan_type: latest?.tag ?? payload.type,
       ...(si.machine_id ? { machine_id: si.machine_id } : {}),
       os_name: env.os_name || os.type(), os_version: env.os_version || os.release(),
+      ...(forceConsole() ? { force: true } : {}),
     };
     await c.createScan(scan);
     if (!session) stopKeepAlive = c.keepAlive(scan);

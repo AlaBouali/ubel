@@ -18,6 +18,14 @@ ubel-console leave <org_id>    # leave an organization: its credentials are dele
 
 `leave` only forgets the credentials on this machine; the machine's API key is not revoked, so revoke it in the console (Settings > Access Tokens) to cut the machine off for good. If the organization was the current one, none is current afterwards and no report is sent until you `switch` or `join`.
 
+The console runs one scan at a time per organization, machine, asset and scan type, and refuses another. `--force-console` (any UBEL scanner CLI, any position) cancels the one that holds that lock and starts this scan:
+
+```bash
+ubel-sast --force-console
+```
+
+The cancelled scan keeps its local report, but the console refuses its upload. With a plain access token (not a machine's key), all such tokens of the organization share the lock.
+
 To update a watchlist without a full scan:
 
 ```

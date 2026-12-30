@@ -12,6 +12,11 @@ const sessions = new Map();        // report_id → { client, scan, stop }
 
 export const scanSession = (reportId) => sessions.get(reportId);
 
+let force = false;
+/** --force-console (sca/asset_cli.js): starting a scan cancels the one that holds its lock in the console. */
+export const setForceConsole = (on = true) => { force = on; };
+export const forceConsole = () => force;
+
 /** Stops the keep-alive of a scan and forgets its id. */
 export function endScan(reportId) {
   sessions.get(reportId)?.stop();
@@ -38,6 +43,7 @@ export async function startScan(tag, workingDir, { asset, subject, machineIfNew,
     const scan = {
       asset_id, asset_name: a.asset_name || asset_id, report_id, scan_type: tag,
       ...(a.machine_id ? { machine_id: a.machine_id } : {}), os_name: os.type(), os_version: os.release(),
+      ...(force ? { force: true } : {}),
     };
     sessions.set(report_id, { client, scan, stop: client.keepAlive(scan) });
     await client.createScan(scan, { attempts: 1, timeoutMs: START_TIMEOUT_MS });

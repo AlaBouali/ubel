@@ -130,8 +130,9 @@ export class MinervaClient {
   /**
    * Starts a scan: creates the asset when it does not exist and an `in_progress` report. 201 new report, 200 an identical retry.
    * 400 invalid body · 401 bad / revoked key · 403 role (an auditor token is read-only) · 409 `report_id` already used for something else, or another
-   * scan of this type is in progress. Sending it again while in progress renews the scan's key.
-   * @param {{asset_id:string, asset_name:string, report_id:string, scan_type:string, machine_id?:string, os_name?:string, os_version?:string}} scan
+   * scan of this type is in progress. Sending it again while in progress renews the scan's key. With `force` (--force-console) the console
+   * cancels that other scan instead of answering 409.
+   * @param {{asset_id:string, asset_name:string, report_id:string, scan_type:string, machine_id?:string, os_name?:string, os_version?:string, force?:boolean}} scan
    * @returns {Promise<{created:boolean}>}
    */
   async createScan(scan, { attempts, timeoutMs = API_TIMEOUT_MS } = {}) {
@@ -146,7 +147,8 @@ export class MinervaClient {
 
   /** Re-sends the start of a scan every 30 minutes so it does not expire. Returns the function that stops it. */
   keepAlive(scan, ms = KEEPALIVE_MS) {
-    const timer = setInterval(() => { this.createScan(scan).catch(() => {}); }, ms);
+    // never forced: if the start never reached the console, a late re-send must not cancel a scan begun since
+    const timer = setInterval(() => { this.createScan({ ...scan, force: undefined }).catch(() => {}); }, ms);
     timer.unref();
     return () => clearInterval(timer);
   }

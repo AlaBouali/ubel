@@ -48,6 +48,7 @@ import {
   ASSET_FILE_NAME, MACHINE_FILE_NAME, MACHINE_IDENTITY, ASSET_ID_EXAMPLE, machineUbelDir, readAsset, ensureAsset, setAssetId,
   historyForAsset, isValidAssetId, setRuntimeAssetId,
 } from "./report_naming.js";
+import { setForceConsole } from "../integrations/minerva/session.js";
 import { TOOL_NAME, TOOL_VERSION, bannerForRun } from "./info.js";
 
 /** The words that are commands rather than scan arguments. */
@@ -327,6 +328,8 @@ export function extractAssetIdFlag(args) {
  * 1. Handles the run-time `--asset-id <id>` flag: removes it from process.argv
  *    (so no scanner's own parser ever sees it) and records the id for this run.
  *    An invalid or valueless flag is a usage error (returns 2).
+ * `--force-console` (and `--redact-paths`) are removed the same way, before any of this.
+ *
  * 2. If the first remaining argument is one of the asset commands, runs it and
  *    returns its exit code; otherwise returns null and the caller proceeds with
  *    its normal scan.
@@ -345,6 +348,13 @@ export function runAssetCommand(args, ctx = {}) {
   if (args.includes("--redact-paths")) {
     process.env.UBEL_REDACT_PATHS = "1";
     args = args.filter(a => a !== "--redact-paths");
+    process.argv.splice(2, process.argv.length - 2, ...args);
+  }
+  // --force-console: boolean flag, any position. The console cancels the scan holding this one's lock (same org, machine,
+  // asset and scan type). Kept in memory, not in the environment, so that child processes never inherit it.
+  if (args.includes("--force-console")) {
+    setForceConsole();
+    args = args.filter(a => a !== "--force-console");
     process.argv.splice(2, process.argv.length - 2, ...args);
   }
   const extracted = extractAssetIdFlag(args);
