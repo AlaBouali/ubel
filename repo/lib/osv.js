@@ -31,7 +31,7 @@ function request(method, url, body, timeoutMs) {
     const lib = u.protocol === 'http:' ? http : https;
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
     const req = lib.request(u, {
-      method, timeout: timeoutMs,
+      method, timeout: timeoutMs, family: 4,   // IPv4 only, see sca/osv_net.js
       headers: { accept: 'application/json', 'user-agent': 'ubel-repo', ...(payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {}) },
     }, (res) => {
       const chunks = [];

@@ -2,6 +2,7 @@ import fs      from "fs";
 import path    from "path";
 import zlib    from "zlib";
 import https   from "https";
+import { forceIpv4ForOsv } from "./osv_net.js";
 import http, { get }    from "http";
 import { fileURLToPath } from "url";
 import { NodeManager }          from "./node_runner.js";
@@ -497,7 +498,7 @@ function fetchJSON(url, method = "GET", body = null, opts = {}) {
       let timedOut = false;
       let responseReceived = false;
 
-      const req = lib.request(options, (res) => {
+      const req = lib.request(forceIpv4ForOsv(options), (res) => {
         responseReceived = true;
         let data = "";
         const MAX_SIZE = 5 * 1024 * 1024;
