@@ -8,6 +8,7 @@
 //   {"component_id":"pkg:npm/lodash@4.17.20","component_name":"lodash (npm) : 4.17.20","component_type":"dependency",
 //    "recommendations":[{"version":"4.17.21","range":"4.17.x","scope":"minor","count":2,"vulnerabilities":["GHSA-…"]}]}
 // The report, organization, asset and machine ids are not sent: the service reads them from the key.
+// The key also says which finding types may go (typeFilter()): the others are sent neither here nor as states or upgrade advisories.
 // `fixes` is the engine's ranked fix versions, for packages / dependencies (a purl or a CPE) only; an empty list otherwise. No prose is sent apart from `ignoring_reason`: the console words the advice (in the
 // reader's language), including all of it for the findings that are not about a dependency (secrets, licenses).
 import { isObj, sha } from '../../canonical/common.js';
@@ -31,10 +32,28 @@ function rankedFixes(details) {
   }));
 }
 
-/** A canonical report's findings as the findings service takes them. */
-export function findingItems(canon) {
+/**
+ * Which finding types the claims of a scan's UBEL-KEY let go to the findings service:
+ *   sending_licences_findings  license findings go only when it is true (an absent claim is false), whatever the lists say
+ *   allowed_findings_types     ["all"] (also when absent or empty) is every type, else only those listed
+ *   excluded_findings_types    never those listed, even when allowed
+ * @returns {(type:string) => boolean}
+ */
+export function typeFilter(claims) {
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const allowed = list(claims?.allowed_findings_types);
+  const excluded = new Set(list(claims?.excluded_findings_types));
+  const every = !allowed.length || allowed.includes('all');
+  const licenses = claims?.sending_licences_findings === true;
+  return (type) => (type !== 'license' || licenses) && !excluded.has(type) && (every || allowed.includes(type));
+}
+
+const everyType = () => true;
+
+/** A canonical report's findings as the findings service takes them: those of a type `admits` (typeFilter()). */
+export function findingItems(canon, admits = everyType) {
   const components = new Map((Array.isArray(canon?.inventory) ? canon.inventory : []).filter(isObj).map((c) => [c.component_id, c]));
-  return (Array.isArray(canon?.findings) ? canon.findings : []).filter(isObj).map((f) => ({
+  return (Array.isArray(canon?.findings) ? canon.findings : []).filter((f) => isObj(f) && admits(f.type)).map((f) => ({
     finding_id: f.finding_id,
     rule_id: f.rule_id,
     affected_component_id: f.affected_component_id,
@@ -55,14 +74,17 @@ export function findingItems(canon) {
 /**
  * A canonical report's recommended upgrades as the findings service takes them: one per inventory entry the engine suggests versions for.
  * The engine plans them for the findings that violate the policy, so `count` and `vulnerabilities` are about those.
+ * They name advisories: those ignored or of a type that is not `admits`-ed are taken out, and none go when no advisory type is.
  */
-export function upgradeItems(canon) {
+export function upgradeItems(canon, admits = everyType) {
+  if (!admits('sc_vuln') && !admits('sc_infection')) return [];
   return (Array.isArray(canon?.inventory) ? canon.inventory : []).filter(isObj).map((c) => {
-    const ignored = new Set((Array.isArray(canon.findings) ? canon.findings : [])
-      .filter((f) => f?.is_ignored === true && f.affected_component_id === c.component_id).map((f) => f.details?.id).filter(Boolean));
+    const hidden = new Set((Array.isArray(canon.findings) ? canon.findings : [])
+      .filter((f) => f && (f.is_ignored === true || !admits(f.type)) && f.affected_component_id === c.component_id)
+      .map((f) => f.details?.id).filter(Boolean));
     const fixes = (Array.isArray(c.details?.suggested_fixes?.fixes) ? c.details.suggested_fixes.fixes : []).map((f) => {
       const all = Array.isArray(f?.vulnerabilities) ? f.vulnerabilities : [];
-      const left = all.filter((v) => !ignored.has(v?.id));
+      const left = all.filter((v) => !hidden.has(v?.id));
       if (left.length === all.length) return f;
       return left.length ? { ...f, vulnerabilities: left, count: left.length } : null;
     }).filter(Boolean);
@@ -85,9 +107,10 @@ export function upgradeItems(canon) {
 /**
  * The state of every finding against the previous report, read from the canonical report: `diffs.canonical` new → "new", existing →
  * "unchanged", fixed → "fixed". A first scan has no `diffs.canonical`: every finding is "new". A partial scan marks nothing "fixed":
- * what it could not look at is missing from it too.
+ * what it could not look at is missing from it too. Only findings of a type `admits`-ed are marked; each line names its type, so
+ * that the service can apply the same filter.
  */
-export function findingStates(canon) {
+export function findingStates(canon, admits = everyType) {
   const diff = canon?.diffs?.canonical;
   const existing = new Set((diff?.existing ?? []).map((e) => e.finding_id));
   const fixed = canon?.metadata?.scan_info?.status === 'partial' ? [] : diff?.fixed ?? [];
@@ -98,12 +121,13 @@ export function findingStates(canon) {
     affected_component_name: f.affected_component_name ?? '',
     affected_component_type: f.affected_component_type ?? '',
     severity: f.severity,
+    type: f.type ?? '',
     finding_state,
   });
   return [
-    ...(Array.isArray(canon?.findings) ? canon.findings : []).filter(isObj)
+    ...(Array.isArray(canon?.findings) ? canon.findings : []).filter((f) => isObj(f) && admits(f.type))
       .map((f) => mark(f, existing.has(f.finding_id) ? 'unchanged' : 'new')),
-    ...fixed.filter((f) => f.affected_component_id).map((f) => mark(f, 'fixed')),
+    ...fixed.filter((f) => f.affected_component_id && admits(f.type)).map((f) => mark(f, 'fixed')),
   ];
 }
 
@@ -120,12 +144,13 @@ export function sendsFindings(scanType, canon) {
 export async function sendFindings(client, { reportId, scanType, canon }) {
   try {
     if (!sendsFindings(scanType, canon)) return {};
-    const items = findingItems(canon), upgrades = upgradeItems(canon);
+    const admits = typeFilter(client.keyClaims(reportId));
+    const items = findingItems(canon, admits), upgrades = upgradeItems(canon, admits);
     const domain = await client.uploadFindings(reportId, [...items, ...upgrades]);
     if (!domain) return {};
     const findings = { domain, count: items.length, upgrades: upgrades.length };
     try {
-      const states = findingStates(canon);
+      const states = findingStates(canon, admits);
       await client.uploadFindingStates(reportId, states);
       return { findings, states: states.length };
     } catch (e) { return { findings, states_error: e.message }; }

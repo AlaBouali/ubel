@@ -261,6 +261,12 @@ export class MinervaClient {
     return this.#sendLines(reportId, { claim: 'assigned_watchlist_domain', apiPath: '/v1/watchlist', service: 'watchlist' }, items, o);
   }
 
+  /** The claims of the UBEL-KEY of a report's scan; {} when there is none. */
+  keyClaims(reportId) {
+    const key = this.#scanKeys.get(reportId);
+    return key ? claims(key) : {};
+  }
+
   /**
    * Sends a report's findings and recommended upgrades, as a JSONL file (one per line, ./findings.js), to the findings service the scan's key names in
    * `assigned_findings_domain` (see #sendLines). An empty list is sent too: the report found nothing.
@@ -276,7 +282,7 @@ export class MinervaClient {
    * Sends the state of each finding of a report (./findings.js findingStates()), as a JSONL file, to the same findings service, after
    * uploadFindings(). Every line also carries the report, asset, organization and machine ids of the scan's key: the service refuses others.
    * @param {string} reportId
-   * @param {{finding_id:string, rule_id:string, affected_component_id:string, affected_component_name:string, affected_component_type:string, severity:string, finding_state:'new'|'fixed'|'unchanged'}[]} items
+   * @param {{finding_id:string, rule_id:string, affected_component_id:string, affected_component_name:string, affected_component_type:string, severity:string, type:string, finding_state:'new'|'fixed'|'unchanged'}[]} items
    * @returns {Promise<string|null>} the domain it went to; null when the key gives none
    */
   uploadFindingStates(reportId, items, o) {
