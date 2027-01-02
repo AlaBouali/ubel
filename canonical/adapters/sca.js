@@ -92,7 +92,8 @@ export function translate(p, opts, H) {
   // Licenses that need a decision (observations: appended after the advisories / secrets so those keep their positions).
   // Permissive licenses are the normal case and are not listed; copyleft / proprietary / unrecognised ones are.
   const LICENSE_SEV = { high: 'medium', medium: 'low', unknown: 'low' };
-  for (const c of arr(p.inventory)) {
+  // Only with --include-license-issues; the per-component license_info stays in the inventory either way.
+  for (const c of si.include_license_issues ? arr(p.inventory) : []) {
     const li = isObj(c.license_info) ? c.license_info : null;
     const risk = li ? String(li.risk ?? 'unknown').toLowerCase() : null;
     if (!li || !(risk in LICENSE_SEV)) continue;

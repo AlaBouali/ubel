@@ -3160,7 +3160,7 @@ export class UbelEngineInstance {
         os_metadata:       { ...os_metadata_info },
         git_metadata:      git_metadata,
         tool_info:         { name: TOOL_NAME, version: TOOL_VERSION, license: TOOL_LICENSE },
-        scan_info:         { type: this.checkMode, ecosystems: Array.from(ecosystems), engine: TOOL_NAME, scan_scope: options.scan_scope ?? "repository", vulnerability_scan: scan_vulns !== false, report_id, asset_id: asset.asset_id, asset_name: asset.asset_name, asset_type: asset.asset_type, machine_id: asset.machine_id, ...(runtime.editor ? { editor: runtime.editor } : {}) },
+        scan_info:         { type: this.checkMode, ecosystems: Array.from(ecosystems), engine: TOOL_NAME, scan_scope: options.scan_scope ?? "repository", vulnerability_scan: scan_vulns !== false, include_license_issues: options.scan_scope === "license" || process.env.UBEL_INCLUDE_LICENSE_ISSUES === "1", report_id, asset_id: asset.asset_id, asset_name: asset.asset_name, asset_type: asset.asset_type, machine_id: asset.machine_id, ...(runtime.editor ? { editor: runtime.editor } : {}) },
         stats,
         vulnerabilities_ids: Array.from(this.vulns_ids_found),
         components_ids:       inventory.map(c => c.id),

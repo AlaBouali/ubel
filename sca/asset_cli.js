@@ -350,6 +350,13 @@ export function runAssetCommand(args, ctx = {}) {
     args = args.filter(a => a !== "--redact-paths");
     process.argv.splice(2, process.argv.length - 2, ...args);
   }
+  // --include-license-issues: boolean flag, any position. License risks are reported as findings only with it
+  // (license classification per component runs either way). Carried as UBEL_INCLUDE_LICENSE_ISSUES=1.
+  if (args.includes("--include-license-issues")) {
+    process.env.UBEL_INCLUDE_LICENSE_ISSUES = "1";
+    args = args.filter(a => a !== "--include-license-issues");
+    process.argv.splice(2, process.argv.length - 2, ...args);
+  }
   // --force-console: boolean flag, any position. The console cancels the scan holding this one's lock (same org, machine,
   // asset and scan type). Kept in memory, not in the environment, so that child processes never inherit it.
   if (args.includes("--force-console")) {

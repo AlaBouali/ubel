@@ -1423,7 +1423,7 @@ export class SarifBuilder {
     const runs = [run];
     const secretsRun = this.buildSecretsRun();
     if (secretsRun) runs.push(secretsRun);
-    const licenseRun = this.buildLicenseRun();
+    const licenseRun = this.data.scan_info?.include_license_issues ? this.buildLicenseRun() : null;
     if (licenseRun) runs.push(licenseRun);
 
     return {

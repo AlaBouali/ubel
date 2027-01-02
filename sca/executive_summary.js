@@ -994,7 +994,8 @@ export function buildExecutiveSummary(report) {
   const lic = stats?.license_stats;
   // Confirmed license risk and missing license evidence are separate findings:
   // the first is something legal found, the second is something nobody could check.
-  if (licenseCoverage) {
+  const licenseIssues = !!report?.scan_info?.include_license_issues;
+  if (licenseIssues && licenseCoverage) {
     const high = licenseCoverage.by_risk.high;
     const unk  = licenseCoverage.unidentified;
     if (high > 0) {
@@ -1126,7 +1127,7 @@ export function buildExecutiveSummary(report) {
       owner: "Development team",
     });
   }
-  if (licenseCoverage && licenseCoverage.by_risk.high > 0) {
+  if (licenseIssues && licenseCoverage && licenseCoverage.by_risk.high > 0) {
     actions.push({
       priority: actions.length + 1, timeframe: "Next maintenance cycle",
       action: "Ask legal or procurement to review the flagged software licenses.",
@@ -1134,7 +1135,7 @@ export function buildExecutiveSummary(report) {
       owner: "Legal / procurement",
     });
   }
-  if (licenseCoverage && licenseCoverage.unidentified > 0) {
+  if (licenseIssues && licenseCoverage && licenseCoverage.unidentified > 0) {
     actions.push({
       priority: actions.length + 1, timeframe: "Next maintenance cycle",
       action: `Identify the license of the ${count(licenseCoverage.unidentified, "component")} with no recognizable license information.`,
